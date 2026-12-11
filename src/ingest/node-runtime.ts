@@ -35,15 +35,15 @@ export const NODE_DEFAULTS = {
   // A post older than this with no CVE heading is a terminal "empty" post.
   // Seeded in the node-runtime row by migrations/0015_node_history.sql.
   retry_incomplete_days: 365,
-  // Minutes until a pending post (a pre-announcement) younger than
-  // retry_incomplete_days, or a recent post with no CVE heading, is read again.
+  // Minutes until a pending post (a pre-announcement) is read again.
   // Seeded in the node-runtime row by migrations/0020_node_runtime_posts.sql.
   pending_recheck_minutes: 60,
-  // Minutes until a pending post older than retry_incomplete_days is read again.
-  // Seeded in the node-runtime row by migrations/0020_node_runtime_posts.sql.
-  pending_old_recheck_minutes: 10080,
-  // Reads of a post before it is terminal "empty": a recent post that is
-  // incomplete or has no CVE heading, and a pending post (a pre-announcement).
+  // Days after its publish date that a pre-announcement is still read. An older
+  // pre-announcement is failed with no next check (failed_terminal), with one warning.
+  // Seeded in the node-runtime row by migrations/0034_node_preannounce_repair.sql.
+  pre_announcement_max_days: 30,
+  // Reads of a recent post that is incomplete or has no CVE heading before it
+  // is terminal "empty". A pre-announcement has no read cap.
   // Seeded in the node-runtime row by migrations/0020_node_runtime_posts.sql.
   max_attempts: 10,
   // Wait after failed read 1, 2, 3, ... of a recent post; the last value
@@ -357,17 +357,20 @@ async function retryLater(w: Walk, d: DuePost, why: string): Promise<void> {
 }
 
 // A pre-announcement waits for its CVE headings: pending, read again after
-// pending_recheck_minutes (old posts: pending_old_recheck_minutes), terminal
-// empty with one warning after max_attempts reads.
+// pending_recheck_minutes, with no read cap. A pre-announcement older than
+// pre_announcement_max_days is failed with no next check (failed_terminal),
+// with one warning; none when the row was already failed_terminal.
 async function waitPending(w: Walk, d: DuePost): Promise<void> {
   const label = postLabel(d.post.link);
   const n = (d.prev?.state === "pending" ? d.prev.attempts : 0) + 1;
-  if (d.prev?.state === "empty" || n >= w.cfg.max_attempts) {
-    if (d.prev?.state !== "empty") w.warnings.push(`${label}: pre-announcement with no release after ${n} reads, not read again`);
-    w.summary.push(`${label}: pre-announcement, not read again`);
-    return write(w, d.post, { state: "empty", attempts: n, last_error: `${d.post.link}: pre-announcement with no release after ${n} reads` });
+  const maxDays = w.cfg.pre_announcement_max_days;
+  if (w.now.getTime() - new Date(d.post.published).getTime() > maxDays * 86_400_000) {
+    const wasTerminal = d.prev?.state === "failed" && d.prev.next_check_at === null;
+    if (!wasTerminal) w.warnings.push(`${label}: pre-announcement with no release after ${maxDays} days, not read again`);
+    w.summary.push(`${label}: pre-announcement, older than ${maxDays} days, not read again`);
+    return write(w, d.post, { state: "failed", attempts: n, last_error: `${d.post.link}: pre-announcement with no release after ${maxDays} days` });
   }
-  const next = after(w, isOld(w, d.post) ? w.cfg.pending_old_recheck_minutes : w.cfg.pending_recheck_minutes);
+  const next = after(w, w.cfg.pending_recheck_minutes);
   w.summary.push(`${label}: pre-announcement, read again after ${next}`);
   await write(w, d.post, { state: "pending", attempts: n, next_check_at: next });
 }

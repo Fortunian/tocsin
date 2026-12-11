@@ -17,9 +17,10 @@ const INDEXES = [
 const SOURCES = ["bun-runtime", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"];
 // TCS-32: migration 0015 seeds the node-runtime history window; every other row keeps "{}".
 // TCS-69: migration 0020 adds the node-runtime recheck knobs.
+// TCS-109: migration 0034 adds pre_announcement_max_days.
 // TCS-38: migration 0024 writes the osv ecosystems list.
 const SEEDED_CONFIG: Record<string, string> = {
-  "node-runtime": '{"max_posts":20,"backfill_days":4000,"retry_incomplete_days":365,"pending_recheck_minutes":60,"pending_old_recheck_minutes":10080,"max_attempts":10,"retry_schedule_minutes":"60,360,1440,10080"}',
+  "node-runtime": '{"max_posts":20,"backfill_days":4000,"retry_incomplete_days":365,"pending_recheck_minutes":60,"pending_old_recheck_minutes":10080,"max_attempts":10,"retry_schedule_minutes":"60,360,1440,10080","pre_announcement_max_days":30}',
   osv: '{"ecosystems":["npm","PyPI","Go","Packagist","crates.io","RubyGems","Maven","NuGet","Hex","Pub","Alpine","Debian"]}',
 };
 const ECOSYSTEMS = ["node", "php", "npm", "PyPI", "Go", "crates.io"];
@@ -58,9 +59,9 @@ async function seedAdvisories(prefix: string, count: number, cursorBase: number)
 }
 
 describe("migrations on a fresh local D1", () => {
-  it("applies 0001..0033", async () => {
+  it("applies 0001..0034", async () => {
     const { results } = await env.DB.prepare("SELECT name FROM d1_migrations ORDER BY id").all<{ name: string }>();
-    expect(results.map((r) => r.name)).toEqual(["0001_init.sql", "0002_seed_sources.sql", "0003_settings.sql", "0004_check_settings.sql", "0005_pypi_name_index.sql", "0006_site_settings.sql", "0007_nvd_pending_index.sql", "0008_published_at_index.sql", "0009_python_runtime_source.sql", "0010_advisory_cves.sql", "0011_python_runtime_records.sql", "0012_source_last_warning.sql", "0013_deno_bun_runtime_sources.sql", "0014_backfill.sql", "0015_node_history.sql", "0016_watchlists.sql", "0017_watchlist_limits.sql", "0018_watchlists_ip_rate.sql", "0019_key_confirm.sql", "0020_node_runtime_posts.sql", "0021_deliveries.sql", "0022_advisories_exploited_at.sql", "0023_watchlist_delivery_health.sql", "0024_osv_more_ecosystems.sql", "0025_webhooks_enqueue_catchup.sql", "0026_webhook_secret_enc.sql", "0027_dns_cache_seconds.sql", "0028_watchlist_dependencies.sql", "0029_send_counters.sql", "0030_mail_dkim.sql", "0031_mail_resend.sql", "0032_action_reports.sql", "0033_social_posts.sql"]);
+    expect(results.map((r) => r.name)).toEqual(["0001_init.sql", "0002_seed_sources.sql", "0003_settings.sql", "0004_check_settings.sql", "0005_pypi_name_index.sql", "0006_site_settings.sql", "0007_nvd_pending_index.sql", "0008_published_at_index.sql", "0009_python_runtime_source.sql", "0010_advisory_cves.sql", "0011_python_runtime_records.sql", "0012_source_last_warning.sql", "0013_deno_bun_runtime_sources.sql", "0014_backfill.sql", "0015_node_history.sql", "0016_watchlists.sql", "0017_watchlist_limits.sql", "0018_watchlists_ip_rate.sql", "0019_key_confirm.sql", "0020_node_runtime_posts.sql", "0021_deliveries.sql", "0022_advisories_exploited_at.sql", "0023_watchlist_delivery_health.sql", "0024_osv_more_ecosystems.sql", "0025_webhooks_enqueue_catchup.sql", "0026_webhook_secret_enc.sql", "0027_dns_cache_seconds.sql", "0028_watchlist_dependencies.sql", "0029_send_counters.sql", "0030_mail_dkim.sql", "0031_mail_resend.sql", "0032_action_reports.sql", "0033_social_posts.sql", "0034_node_preannounce_repair.sql"]);
   });
 
   it("creates the 3 tables and the 5 named indexes", async () => {

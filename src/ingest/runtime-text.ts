@@ -29,10 +29,11 @@ export interface HtmlSection {
   body: string;
 }
 
-// Splits a page on its <h1> and <h2> headings. `heading` is the heading text;
-// `body` is the raw HTML up to the next <h1>/<h2>.
+// Splits a page on its <h1>, <h2> and <h3> headings. `heading` is the heading
+// text; `body` is the raw HTML up to the next <h1>/<h2>/<h3>. The November and
+// December 2026 Node posts put each CVE heading in an <h3> under an <h2> (TCS-109).
 export function htmlSections(html: string): HtmlSection[] {
-  const re = /<h([12])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+  const re = /<h([123])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
   const heads: { heading: string; start: number; end: number }[] = [];
   for (let m = re.exec(html); m !== null; m = re.exec(html)) {
     heads.push({ heading: htmlText(m[2]), start: m.index, end: m.index + m[0].length });

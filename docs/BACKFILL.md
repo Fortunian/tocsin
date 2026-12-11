@@ -122,13 +122,17 @@ run that read its whole history:
   `failed` and is read again on `retry_schedule_minutes` (1 h, 6 h, 24 h, then weekly), then is
   `empty` after `max_attempts` (10) reads. An old post with no CVE heading (the 2019 "no updates"
   post) is `empty`. A pre-announcement is `pending`, read again after `pending_recheck_minutes`
-  (60; old posts `pending_old_recheck_minutes`, 10080), and is `empty` after `max_attempts` reads.
+  (60), with no read cap (TCS-109). When it is older than `pre_announcement_max_days` (30), it is
+  `failed` with no next check (failed_terminal) and one warning.
   The newest feed post in state `ok` or `empty` is read on every run, because Node edits a post in
   place. coverage_since is set when every feed post of the window has a row and no post younger
   than `retry_incomplete_days` is `failed`, `empty` with a note (an attempt cap), or `ok` with
   CVE headings not emitted (`unemitted` > 0; a parser revision bump reads it again). An old
   `empty` post with no note (the 2019 "no updates" post) does not hold it back. Then the
   coverage signal never reports node as complete while a recent release post is not read in full.
+  coverage_since is written once. After it is set, node coverage on `/v1/status` and in the
+  `/v1/check` coverage block is still `complete: false` while a pre-announcement published within
+  `retry_incomplete_days` is `pending` or abandoned (TCS-109).
 - `node-eol`: one advisory per Node.js release line past its end of life, from the nodejs/Release
   `schedule.json`. A version on such a line is never clean.
 - `deno-runtime`, `bun-runtime`: while `coverage_since` is NULL, a run ignores its KV cursor and

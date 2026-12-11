@@ -1,3 +1,5 @@
+import { NODE_DEFAULTS } from "../ingest/node-runtime";
+import { POST_SQL } from "../ingest/node-runtime-posts";
 import { baseEcosystem } from "../ingest/osv";
 
 // Honest coverage (TCS-32): for each ecosystem of a check, since when Tocsin
@@ -20,6 +22,9 @@ export interface Coverage {
 export interface CoverageRows {
   backfill: { ecosystem: string; coverage_since: string | null; done_at: string | null }[];
   sources: { id: string; coverage_since: string | null }[];
+  // Source ids whose coverage is held back (TCS-109: a recent node
+  // pre-announcement pending or abandoned). Absent: none.
+  held?: string[];
 }
 
 export type CoverageOwner = { table: "backfill"; key: string } | { table: "sources"; key: string };
@@ -50,11 +55,24 @@ export const byEcosystem = (a: string, b: string) => {
   return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
 };
 
+// The hold read of node-runtime (POST_SQL.preAnnouncementHold), for the same
+// batch as the coverage reads.
+export function nodeHoldStatement(db: D1Database, now: Date): D1PreparedStatement {
+  return db.prepare(POST_SQL.preAnnouncementHold).bind(now.toISOString(), NODE_DEFAULTS.retry_incomplete_days);
+}
+
+// The held source ids from the result of nodeHoldStatement.
+export function heldFrom(res: D1Result): string[] {
+  return res.results.length > 0 ? ["node-runtime"] : [];
+}
+
 // One entry per distinct ecosystem, sorted. A backfill row is complete when
-// it has done_at; a source row when it has coverage_since. No row: partial.
+// it has done_at; a source row when it has coverage_since and is not held.
+// No row: partial.
 export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[] {
   const backfill = new Map(rows.backfill.map((r) => [r.ecosystem, r]));
   const sources = new Map(rows.sources.map((r) => [r.id, r]));
+  const held = new Set(rows.held ?? []);
   return [...new Set(ecosystems)].sort(byEcosystem).map((ecosystem) => {
     const owner = coverageOwner(ecosystem);
     if (owner.table === "backfill") {
@@ -62,6 +80,6 @@ export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[
       return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.done_at !== null };
     }
     const r = sources.get(owner.key);
-    return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.coverage_since !== null };
+    return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.coverage_since !== null && !held.has(owner.key) };
   });
 }

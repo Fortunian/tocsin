@@ -13,7 +13,7 @@ import {
   lookupEcosystem,
   lookupName,
 } from "./candidates";
-import { COVERAGE_SQL, SOURCE_COVERAGE_SQL, coverageFor, type Coverage, type CoverageRows } from "./coverage";
+import { COVERAGE_SQL, SOURCE_COVERAGE_SQL, coverageFor, heldFrom, nodeHoldStatement, type Coverage, type CoverageRows } from "./coverage";
 import { goRuntimeView, isGoToolchainAdvisory, needsGoToolchainRows } from "./go-runtime";
 import { matchAdvisory, supportsEcosystem, type MatchResult } from "./match";
 import type { Dependency } from "./parsers";
@@ -65,15 +65,18 @@ export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped:
     }
   }
   if (needsGoToolchainRows(checkedDeps)) stmts.push(db.prepare(GO_RUNTIME_CANDIDATE_SQL));
-  // The two coverage reads ride the same batch: still one round trip.
+  // The two coverage reads ride the same batch: still one round trip. A check
+  // with a node dependency also reads the node-runtime hold (TCS-109).
   stmts.push(db.prepare(COVERAGE_SQL), db.prepare(SOURCE_COVERAGE_SQL));
+  const tail = checkedDeps.some((d) => d.ecosystem === "node") ? 3 : 2;
+  if (tail === 3) stmts.push(nodeHoldStatement(db, new Date()));
   const results = await db.batch<{ c?: number; doc_json?: string }>(stmts);
-  const [cursorRes, ...chunkRes] = results.slice(0, -2);
-  const [backfillRes, sourcesRes] = results.slice(-2);
+  const [cursorRes, ...chunkRes] = results.slice(0, -tail);
+  const [backfillRes, sourcesRes, holdRes] = results.slice(-tail);
   const feed_cursor = Number(cursorRes.results[0]?.c ?? 0);
   const coverage = coverageFor(
     checkedDeps.map((d) => d.ecosystem),
-    { backfill: backfillRes.results, sources: sourcesRes.results } as unknown as CoverageRows,
+    { backfill: backfillRes.results, sources: sourcesRes.results, held: holdRes ? heldFrom(holdRes) : [] } as unknown as CoverageRows,
   );
   const partial = new Map(coverage.filter((c) => !c.complete).map((c) => [c.ecosystem, c]));
 
