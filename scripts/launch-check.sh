@@ -12,11 +12,14 @@
 # With COVERAGE_CHECK=1 (set after the OSV backfill, docs/BACKFILL.md) it runs three more:
 #   cov-lodash   POST /v1/check npm lodash 4.17.15 lists CVE-2020-8203 and CVE-2021-23337
 #   cov-django   POST /v1/check PyPI django 3.2.0 lists at least COV_DJANGO_MIN affected items
-#   cov-count    for each OSV ecosystem in /v1/status coverage, the backfill records are at
-#                least COV_MIN_PCT percent of the ids in OSV's <eco>/modified_id.csv less the
-#                ids the backfill skipped (withdrawn and MAL-, `skipped` in /v1/status). An
-#                ecosystem with fewer than COV_SMALL_IDS OSV ids needs every non-skipped id.
-#                It prints `cov-count: <eco> <have> of <want> (<n> OSV ids, <s> skipped, needs <all|N%>)`.
+#   cov-count    for each OSV ecosystem in /v1/status coverage, the live stored records
+#                (`live_stored`: backfill plus the incremental cron, counted daily at 05:53Z,
+#                TCS-111) are at least COV_MIN_PCT percent of the ids in OSV's
+#                <eco>/modified_id.csv less the live skipped ids (`live_skipped`: withdrawn
+#                and MAL-). An ecosystem with fewer than COV_SMALL_IDS OSV ids needs every
+#                non-skipped id. A null live figure FAILs the ecosystem, never reads as 0.
+#                It prints `cov-count: <eco> <have> of <want> (<n> OSV ids, <s> skipped,
+#                backfill <imported>, needs <all|N%>)`.
 #
 # With KEYS_CHECK=1 (a one-time operator run after the mail setup, docs/OPERATING.md) it runs one more:
 #   keys-signup  POST /v1/keys for KEYS_CHECK_EMAIL answers 202 with status "sent" (it sends one real mail),
@@ -226,19 +229,23 @@ if [[ "$COVERAGE_CHECK" == "1" ]]; then
     if [[ "$n" -ge "$COV_DJANGO_MIN" ]]; then ok cov-django; else fail cov-django "PyPI django 3.2.0: $n affected, want at least $COV_DJANGO_MIN"; fi
   fi
 
-  # cov-count: backfill records per OSV ecosystem against OSV's own id list,
-  # less the ids the backfill skipped on purpose (withdrawn and MAL-). The
-  # MAL- ids are in the CSV and in `skipped`, so they are not filtered here.
-  # A missing `skipped` (an older worker) is not 0: the ecosystem FAILs.
+  # cov-count (TCS-111): live stored records per OSV ecosystem against OSV's
+  # own id list, less the live skipped ids (withdrawn and MAL-). The MAL- ids
+  # are in the CSV and in `live_skipped`, so they are not filtered here. The
+  # backfill `imported` is printed beside it, not used. A missing live figure
+  # (no daily count yet, or an older worker) is not 0: the ecosystem FAILs.
   if ! get "/v1/status"; then
     fail cov-count "$REASON"
   else
-    jq -r '.coverage[]? | select(.imported != null) | "\(.ecosystem)\t\(.imported)\t\(if (.skipped | type) == "number" then .skipped else "" end)"' "$BODY_FILE" >"$WORK/cov.tsv"
+    jq -r '.coverage[]? | select(.imported != null)
+      | def num(v): if (v | type) == "number" then v else "-" end;
+        "\(.ecosystem)\t\(num(.live_stored))\t\(num(.live_skipped))\t\(.imported)"' "$BODY_FILE" >"$WORK/cov.tsv"
     short=()
     if [[ ! -s "$WORK/cov.tsv" ]]; then short+=("no OSV ecosystem in /v1/status coverage"); fi
-    while IFS=$'\t' read -r eco have skipped; do
-      if [[ -z "$skipped" ]]; then
-        short+=("$eco (no skipped count in /v1/status)")
+    while IFS=$'\t' read -r eco have skipped imported; do
+      # "-" is a null figure (an empty field would collapse in a tab split).
+      if [[ "$have" == "-" || "$skipped" == "-" ]]; then
+        short+=("$eco (no live count in /v1/status)")
         continue
       fi
       csv_url="$OSV_BASE/$(jq -rn --arg e "$eco" '$e | @uri')/modified_id.csv"
@@ -252,12 +259,12 @@ if [[ "$COVERAGE_CHECK" == "1" ]]; then
       if (( want < 0 )); then want=0; fi
       if (( osv < COV_SMALL_IDS )); then
         needs="all"
-        (( have >= want )) || short+=("$eco $have of $want")
+        (( have >= want )) || short+=("$eco $have of $want (backfill $imported)")
       else
         needs="${COV_MIN_PCT}%"
-        (( have * 100 >= want * COV_MIN_PCT )) || short+=("$eco $have of $want")
+        (( have * 100 >= want * COV_MIN_PCT )) || short+=("$eco $have of $want (backfill $imported)")
       fi
-      echo "cov-count: $eco $have of $want ($osv OSV ids, $skipped skipped, needs $needs)"
+      echo "cov-count: $eco $have of $want ($osv OSV ids, $skipped skipped, backfill $imported, needs $needs)"
     done <"$WORK/cov.tsv"
     if [[ ${#short[@]} -eq 0 ]]; then
       ok cov-count

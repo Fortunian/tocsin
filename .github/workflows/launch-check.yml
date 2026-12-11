@@ -1,15 +1,29 @@
 name: launch-check
 
 # The launch acceptance test (scripts/launch-check.sh) against https://tocsin.sh
-# and the published `tocsin` npm package. It reads prod and npm only and needs
-# no secret. The nightly run is off until an operator sets the repo variable
+# and the published `tocsin` npm package. It reads prod and npm only. The
+# nightly run is off until an operator sets the repo variable
 # LAUNCH_CHECK_ENABLED=1 after launch; a manual run always works. The coverage
 # checks (cov-lodash, cov-django, cov-count) run only when the repo variable
 # COVERAGE_CHECK_ENABLED is 1, set after the OSV backfill (docs/BACKFILL.md).
+#
+# Alert (TCS-111): after every scheduled run, red or green,
+# scripts/launch-check-alert.sh compares the FAIL lines with those of the
+# previous scheduled run (digits masked; the state rides in the Actions cache
+# under .launch-check-state). A new failure state sends one fleet_alert beat to
+# the harness console (POST <vars.HARNESS_CONSOLE_URL>/api/beat with the bearer
+# secrets.HARNESS_ALERT_TOKEN); the same FAIL lines as the previous run send
+# nothing, and a green run clears the state. If the variable or the secret is
+# not set, the alert step fails with an ::error:: line. A manual run sends no
+# alert and does not touch the state.
 on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   launch-check:
@@ -21,6 +35,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: bash scripts/launch-check.sh
+      - name: Restore the failure state of the previous scheduled run
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: .launch-check-state
+          key: launch-check-state-${{ github.run_id }}
+          restore-keys: launch-check-state-
+      # shell: bash runs with pipefail, so the step keeps the exit code of the check.
+      - name: Launch check
+        id: check
+        shell: bash
+        run: bash scripts/launch-check.sh | tee "$RUNNER_TEMP/launch-check.out"
         env:
           COVERAGE_CHECK: ${{ vars.COVERAGE_CHECK_ENABLED }}
+      - name: Alert on a new failure state
+        if: always() && github.event_name == 'schedule'
+        shell: bash
+        run: bash scripts/launch-check-alert.sh "$RUNNER_TEMP/launch-check.out" .launch-check-state/fail-state.txt
+        env:
+          HARNESS_CONSOLE_URL: ${{ vars.HARNESS_CONSOLE_URL }}
+          HARNESS_ALERT_TOKEN: ${{ secrets.HARNESS_ALERT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Save the failure state
+        if: always() && github.event_name == 'schedule'
+        uses: actions/cache/save@v4
+        with:
+          path: .launch-check-state
+          key: launch-check-state-${{ github.run_id }}

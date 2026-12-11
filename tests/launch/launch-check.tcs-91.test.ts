@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildZip, jsonEntry, osvRecord } from "../backfill/zip-fixture.tcs-32";
 import { type LocalWorker, startLocalWorker } from "./local-worker.tcs-14";
+import { seedLive, seedLiveFromDb } from "./live-coverage.tcs-111";
 
 // TCS-91: cov-count in scripts/launch-check.sh takes the skipped ids (withdrawn
 // and MAL-, backfill.skipped via /v1/status coverage) out of the denominator,
@@ -13,6 +14,9 @@ import { type LocalWorker, startLocalWorker } from "./local-worker.tcs-14";
 // one of the ticket: 14 ids, 2 of them withdrawn. The two withdrawn ids are the
 // real ones the ticket names; the other ids and every record body are SYNTHETIC.
 // Only the cov-count lines are asserted, so the CLI is `true` (cli-connect FAILs).
+// TCS-111: cov-count reads the live figures (live_stored, live_skipped), so each
+// test also seeds the daily live summary that matches its backfill world; the
+// cov-count line now also prints the backfill figure.
 const ROOT = join(import.meta.dirname, "..", "..");
 const TOKEN = "tok-fixture-launch-91";
 const WITHDRAWN = ["GHSA-9f2c-xxfm-32mj", "GHSA-jwpw-q68h-r678"];
@@ -88,8 +92,10 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     // The command line of .github/workflows/backfill.yml.
     const b = await run("node", ["scripts/backfill/run.mjs", "--ecosystem", "Pub", "--batch", "500"], { TOCSIN_URL: w.url, IMPORT_TOKEN: TOKEN, OSV_BASE: osvBase });
     expect(b.code, b.out).toBe(0);
+    // The stored count by the daily job's own query over what the import wrote.
+    await seedLiveFromDb(w, ["Pub"]);
     const r = await launch();
-    expect(covLines(r.out), r.out).toContain("cov-count: Pub 12 of 12 (14 OSV ids, 2 skipped, needs all)");
+    expect(covLines(r.out), r.out).toContain("cov-count: Pub 12 of 12 (14 OSV ids, 2 skipped, backfill 12, needs all)");
     expect(covLines(r.out), r.out).toContain("ok cov-count");
     expect(w.unknownUrls).toEqual([]);
   });
@@ -107,8 +113,9 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
 
   it("3 missing non-skipped ids FAIL: Pub 9 of 12, exit 1", async () => {
     await seedBackfill("Pub", 9, 2);
+    await seedLive(w, { Pub: { stored: 9 } });
     const r = await launch();
-    expect(r.out).toContain("cov-count: Pub 9 of 12 (14 OSV ids, 2 skipped, needs all)");
+    expect(r.out).toContain("cov-count: Pub 9 of 12 (14 OSV ids, 2 skipped, backfill 9, needs all)");
     expect(r.out).toMatch(/FAIL cov-count: .*Pub 9 of 12/);
     expect(r.out).not.toContain("ok cov-count");
     expect(r.code).toBe(1);
@@ -116,10 +123,11 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
 
   it("under COV_SMALL_IDS (default 50) every non-skipped id is needed: Pub 11 of 12 FAILs; COV_SMALL_IDS=10 takes the percent rule", async () => {
     await seedBackfill("Pub", 11, 2);
+    await seedLive(w, { Pub: { stored: 11 } });
     const r = await launch();
     expect(r.out).toMatch(/FAIL cov-count: .*Pub 11 of 12/);
     const knob = await launch({ COV_SMALL_IDS: "10" });
-    expect(covLines(knob.out), knob.out).toContain("cov-count: Pub 11 of 12 (14 OSV ids, 2 skipped, needs 90%)");
+    expect(covLines(knob.out), knob.out).toContain("cov-count: Pub 11 of 12 (14 OSV ids, 2 skipped, backfill 11, needs 90%)");
     expect(covLines(knob.out), knob.out).toContain("ok cov-count");
   });
 
@@ -127,30 +135,36 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     await ecosystems(["npm"]);
     files.set("/npm/modified_id.csv", csvOf(fakeIds("npm", 60)));
     await seedBackfill("npm", 54, 0);
+    await seedLive(w, { npm: { stored: 54 } });
     const pass = await launch();
-    expect(covLines(pass.out), pass.out).toContain("cov-count: npm 54 of 60 (60 OSV ids, 0 skipped, needs 90%)");
+    expect(covLines(pass.out), pass.out).toContain("cov-count: npm 54 of 60 (60 OSV ids, 0 skipped, backfill 54, needs 90%)");
     expect(covLines(pass.out), pass.out).toContain("ok cov-count");
 
     await w.db.prepare("UPDATE backfill SET imported = 53 WHERE ecosystem = 'npm'").run();
+    await seedLive(w, { npm: { stored: 53 } });
     const short = await launch();
     expect(short.out).toMatch(/FAIL cov-count: .*npm 53 of 60/);
 
     // Exactly COV_SMALL_IDS ids: the percent rule, not "all".
     files.set("/npm/modified_id.csv", csvOf(fakeIds("npm", 50)));
     await w.db.prepare("UPDATE backfill SET imported = 45 WHERE ecosystem = 'npm'").run();
+    await seedLive(w, { npm: { stored: 45 } });
     const edge = await launch();
-    expect(covLines(edge.out), edge.out).toContain("cov-count: npm 45 of 50 (50 OSV ids, 0 skipped, needs 90%)");
+    expect(covLines(edge.out), edge.out).toContain("cov-count: npm 45 of 50 (50 OSV ids, 0 skipped, backfill 45, needs 90%)");
     expect(covLines(edge.out), edge.out).toContain("ok cov-count");
   });
 
   it("every id skipped: 0 of 0 passes", async () => {
     files.set("/Pub/modified_id.csv", csvOf(WITHDRAWN.concat("MAL-2026-9101")));
     await seedBackfill("Pub", 0, 3);
+    // The live MAL- count is 1; live_skipped is the larger backfill figure 3.
+    await seedLive(w, { Pub: { stored: 0, prefix_skipped: 1 } });
     const r = await launch();
-    expect(covLines(r.out), r.out).toContain("cov-count: Pub 0 of 0 (3 OSV ids, 3 skipped, needs all)");
+    expect(covLines(r.out), r.out).toContain("cov-count: Pub 0 of 0 (3 OSV ids, 3 skipped, backfill 0, needs all)");
     expect(covLines(r.out), r.out).toContain("ok cov-count");
   });
 
+  // TCS-111: the row of an older worker has no live figures; cov-count names it.
   it("a coverage row with no skipped count FAILs cov-count by name, never read as 0", async () => {
     const fake = createServer((req, res) => {
       if (req.url === "/v1/status") {
@@ -164,7 +178,7 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
     try {
       const r = await launch({}, `http://127.0.0.1:${(fake.address() as AddressInfo).port}`);
-      expect(r.out).toMatch(/FAIL cov-count: .*Pub \(no skipped count in \/v1\/status\)/);
+      expect(r.out).toMatch(/FAIL cov-count: .*Pub \(no live count in \/v1\/status\)/);
       expect(r.out).not.toContain("ok cov-count");
       expect(r.code).toBe(1);
     } finally {

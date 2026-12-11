@@ -90,3 +90,40 @@ export async function getVuln(fetchFn: typeof fetch, apiBase: string, id: string
   if (!res.ok) throw new OsvHttpError(res.status, url);
   return res.json();
 }
+
+// TCS-111: counts the ids in <base>/<ecosystem>/modified_id.csv that start with
+// one of `prefixes` (the skip_id_prefixes of the osv config, MAL-). The body is
+// streamed and no id is kept, so memory stays flat for npm's 234,000 lines.
+// A non-2xx answer or a missing body throws: a failed read is never a 0.
+export async function countIdsWithPrefix(fetchFn: typeof fetch, base: string, ecosystem: string, prefixes: readonly string[]): Promise<number> {
+  const url = `${base}/${encodeURIComponent(ecosystem)}/modified_id.csv`;
+  const res = await fetchFn(url);
+  if (!res.ok) throw new OsvHttpError(res.status, url);
+  if (!res.body) throw new OsvFormatError(`OSV empty body for ${url}`);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let n = 0;
+  const take = (raw: string) => {
+    const line = raw.replace(/\r$/, "");
+    if (line === "") return;
+    const comma = line.indexOf(",");
+    const id = comma === -1 ? line : line.slice(comma + 1);
+    if (prefixes.some((p) => id.startsWith(p))) n += 1;
+  };
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buffer += chunk.value;
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        take(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+      }
+    }
+    take(buffer);
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return n;
+}

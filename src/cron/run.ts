@@ -5,6 +5,7 @@ import { enqueueDependencyMatches } from "../queue/dependency-match";
 import { enqueueDeliveries, sweepDeliveries } from "../queue/enqueue";
 import { runActionReportRetention } from "./action-reports-retention";
 import { runDeliveryRetention } from "./deliveries-retention";
+import { runLiveCoverage } from "./osv-live-coverage";
 import { reencryptWebhookSecrets } from "./reencrypt-secrets";
 import { runKeyRetention } from "./retention";
 import { runSendCounterRetention } from "./send-counters-retention";
@@ -16,6 +17,10 @@ import { runSocialRetention } from "./social-retention";
 export const RETENTION_CRON = "17 3 1 * *";
 // Daily (04:41Z), in wrangler.toml [triggers]: deliveries, send_counters, action_reports and social_posts retention.
 export const DELIVERY_RETENTION_CRON = "41 4 * * *";
+// Daily (05:53Z), in wrangler.toml [triggers]: the live coverage figures of
+// /v1/status (TCS-111), before the 06:17Z launch check reads them. Its own
+// trigger, so the retention path never reads OSV.
+export const LIVE_COVERAGE_CRON = "53 5 * * *";
 
 function errText(err: unknown): string {
   return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -38,6 +43,10 @@ export async function runCron(
     const results = await Promise.allSettled([runDeliveryRetention(env, now), runSendCounterRetention(env, now), runActionReportRetention(env, now), runSocialRetention(env, now)]);
     const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) throw failed.reason;
+    return;
+  }
+  if (event.cron === LIVE_COVERAGE_CRON) {
+    await runLiveCoverage(env, new Date(), (input, init) => fetch(input, init));
     return;
   }
   await runIngesters(env, registry, () => new Date());

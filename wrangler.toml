@@ -47,5 +47,6 @@ max_batch_size = 10
 [triggers]
 # */10: ingest, then webhook enqueue and sweep. 17 3 1 * *: monthly API key
 # retention (src/cron/run.ts RETENTION_CRON). 41 4 * * *: daily deliveries
-# retention (DELIVERY_RETENTION_CRON).
-crons = ["*/10 * * * *", "17 3 1 * *", "41 4 * * *"]
+# retention (DELIVERY_RETENTION_CRON). 53 5 * * *: daily live coverage figures
+# of /v1/status (LIVE_COVERAGE_CRON, TCS-111), before the 06:17Z launch check.
+crons = ["*/10 * * * *", "17 3 1 * *", "41 4 * * *", "53 5 * * *"]

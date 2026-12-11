@@ -98,8 +98,10 @@ Until an ecosystem is done, `/v1/check` reports its dependencies with no finding
 
 Set the repo variable `COVERAGE_CHECK_ENABLED=1`. The `launch-check` workflow then also runs
 `cov-lodash`, `cov-django` and `cov-count` (`scripts/launch-check.sh`).
-`cov-count` compares `imported` with the ids in OSV's `<eco>/modified_id.csv` less the ecosystem's
-`skipped` count (the cov-count line prints both numbers). It needs `COV_MIN_PCT` percent (default 90);
+`cov-count` compares the live `live_stored` count of `/v1/status` (backfill plus the incremental ingest,
+counted daily at 05:53 UTC) with the ids in OSV's `<eco>/modified_id.csv` less the ecosystem's
+`live_skipped` count (the cov-count line prints both numbers and the backfill `imported`). A null
+live figure fails the ecosystem. It needs `COV_MIN_PCT` percent (default 90);
 an ecosystem with fewer than `COV_SMALL_IDS` OSV ids (default 50) needs every non-skipped id.
 
 ## Add an ecosystem

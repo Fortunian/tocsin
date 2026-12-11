@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildZip, jsonEntry, osvRecord } from "../backfill/zip-fixture.tcs-32";
 import { type LocalWorker, startLocalWorker } from "./local-worker.tcs-14";
+import { seedLiveFromDb } from "./live-coverage.tcs-111";
 
 // The opt-in coverage checks of scripts/launch-check.sh (TCS-32), against the
 // real worker in Miniflare. The worker is seeded the production way: the
@@ -12,6 +13,8 @@ import { type LocalWorker, startLocalWorker } from "./local-worker.tcs-14";
 // an all.zip from a local OSV fake and posts to POST /v1/internal/import.
 // The lodash and django records are SYNTHETIC: real OSV ids and CVE aliases
 // for lodash, fixture ids for django, ranges written for this test.
+// TCS-111: cov-count reads the daily live summary; after the backfill each
+// test seeds it from the job's own stored-count query (MAL- ids: npm 1).
 const ROOT = join(import.meta.dirname, "..", "..");
 const LOCAL_CLI = "node packages/cli/bin/tocsin.js";
 const TOKEN = "tok-fixture-launch-32";
@@ -92,6 +95,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("after the backfill of npm and PyPI, the three coverage checks pass: 8 of 8, exit 0", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await seedLiveFromDb(w, ["npm", "PyPI"], { npm: 1 });
     const r = await launch({ COVERAGE_CHECK: "1" });
     expect(r.out).toContain("ok cov-lodash");
     expect(r.out).toContain("ok cov-django");
@@ -104,6 +108,8 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("with the lodash advisory CVE-2021-23337 removed, cov-lodash FAILs and the script exits 1", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    // The daily live summary is taken before the advisory goes away.
+    await seedLiveFromDb(w, ["npm", "PyPI"], { npm: 1 });
     const sub = "SELECT advisory_id FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'";
     await w.db.prepare(`DELETE FROM advisories WHERE id IN (${sub})`).run();
     await w.db.prepare(`DELETE FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'`).run();
@@ -117,6 +123,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("fewer than COV_DJANGO_MIN django advisories FAILs cov-django", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await seedLiveFromDb(w, ["npm", "PyPI"], { npm: 1 });
     const r = await launch({ COVERAGE_CHECK: "1", COV_DJANGO_MIN: "12" });
     expect(r.out).toMatch(/FAIL cov-django: .*11 affected/);
     expect(r.code).toBe(1);
@@ -127,6 +134,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
     await backfill("PyPI");
     // OSV lists 9 more npm ids than were imported: 3 of 12 is 25%.
     files.set("/npm/modified_id.csv", csv(NPM, 9));
+    await seedLiveFromDb(w, ["npm", "PyPI"], { npm: 1 });
     const r = await launch({ COVERAGE_CHECK: "1" });
     expect(r.out).toMatch(/FAIL cov-count: .*npm 3 of 12/);
     expect(r.out).not.toMatch(/FAIL cov-count: .*PyPI/);

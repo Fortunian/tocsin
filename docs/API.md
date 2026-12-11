@@ -87,7 +87,7 @@ A Node.js version on a release line past its end of life (from the [nodejs/Relea
   "social": { "enabled": true, "posted_24h": 2, "last_error": null } }
 ```
 
-`cursor` is the newest feed cursor, or 0 when the feed is empty. `coverage_since` is the oldest `published_at` a source holds, null until its history is read in full. `coverage` has one item per enabled OSV ecosystem and per runtime; `imported` is the record count of the latest backfill run of an OSV ecosystem, null for a runtime. The same data is on the page [/status](/status).
+`cursor` is the newest feed cursor, or 0 when the feed is empty. `coverage_since` is the oldest `published_at` a source holds, null until its history is read in full. `coverage` has one item per enabled OSV ecosystem and per runtime; `imported` is the record count of the latest backfill run of an OSV ecosystem, null for a runtime. `live_stored` is the count of OSV records Tocsin stores for the ecosystem (backfill plus the incremental ingest), `live_skipped` the ids OSV lists that Tocsin skips on purpose (withdrawn and `MAL-`), and `live_at` the time of that count; a daily job refreshes them at 05:53 UTC, and each is null until its first count and for a runtime. The same data is on the page [/status](/status).
 
 `social` is the state of the posts to the Tocsin X account @tocsinagent: one post per critical runtime advisory, on first sight. `enabled` says whether posting is on, `posted_24h` counts the posts of the last 24 hours, and `last_error` is the error of the last run (`not_configured` when the X credentials are not set), or null.
 
