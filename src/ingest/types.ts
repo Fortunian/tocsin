@@ -36,6 +36,9 @@ export interface IngestContext {
   source: SourceRow;
   now: () => Date;
   fetch: typeof fetch;
+  // The wait between D1 retries (src/ingest/d1-retry.ts). Absent: setTimeout.
+  // Tests pass a recorder.
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface Ingester {

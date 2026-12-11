@@ -2,6 +2,7 @@
 // that has one, in sequence; one failure never stops the others.
 import type { Env } from "../env";
 import { bunRuntime } from "./bun-runtime";
+import { d1RetryConfig, D1_RETRY_DEFAULTS, type D1RetryOptions, withD1Retry } from "./d1-retry";
 import { denoRuntime } from "./deno-runtime";
 import { epss } from "./epss";
 import { kev } from "./kev";
@@ -53,6 +54,17 @@ function parseConfig(json: string): Record<string, unknown> {
   return v as Record<string, unknown>;
 }
 
+// The status write retries a D1 overload with the source's own knobs. A config
+// that does not parse, or a bad knob value, still gets the defaults: a lost
+// status write hides the run.
+function statusRetry(json: string, source: string): D1RetryOptions {
+  try {
+    return d1RetryConfig(parseConfig(json), source);
+  } catch {
+    return { ...D1_RETRY_DEFAULTS };
+  }
+}
+
 export async function runIngesters(env: Env, registry: Record<string, Ingester>, now: () => Date): Promise<SourceOutcome[]> {
   const { results: rows } = await env.DB.prepare(ENABLED_SOURCES_SQL).all<{ id: string; kind: string; config_json: string; coverage_since: string | null }>();
   const outcomes: SourceOutcome[] = [];
@@ -84,13 +96,16 @@ export async function runIngesters(env: Env, registry: Record<string, Ingester>,
 
     try {
       const at = now().toISOString();
+      const retry = statusRetry(row.config_json, row.id);
       if (outcome.status === "ok") {
-        await env.DB.prepare(MARK_OK).bind(at, at, warningText(outcome.result), row.id).run();
+        const stmt = env.DB.prepare(MARK_OK).bind(at, at, warningText(outcome.result), row.id);
+        await withD1Retry(() => stmt.run(), retry);
       } else if (outcome.status === "failed") {
-        await env.DB.prepare(MARK_FAILED).bind(at, outcome.error.slice(0, MAX_ERROR_CHARS), warningText(outcome.result), row.id).run();
+        const stmt = env.DB.prepare(MARK_FAILED).bind(at, outcome.error.slice(0, MAX_ERROR_CHARS), warningText(outcome.result), row.id);
+        await withD1Retry(() => stmt.run(), retry);
       }
     } catch (err) {
-      // The status write failing for one source must not stop the next one.
+      // The status write failing after its retries for one source must not stop the next one.
       console.log(JSON.stringify({ lane: "ingest", source: row.id, status: "status_write_failed", error: errorText(err) }));
     }
     console.log(JSON.stringify({ lane: "ingest", ...outcome }));
