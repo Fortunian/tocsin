@@ -85,7 +85,9 @@ export async function seedAdvisory(s: AdvSpec): Promise<{ id: string; cursor: nu
   doc.fixed_versions = affected.flatMap((r) => (r.fixed ? [r.fixed] : []));
   doc.severity = { score: 7, label: s.label ?? "high" };
   doc.cve_ids = [];
-  doc.published_at = s.publishedAt ?? "2026-10-21T00:00:00Z";
+  // Default: the current time. A fixed past date ages past webhooks.max_event_age_days
+  // (30) against a list made now, and the advisory is then skipped, not sent.
+  doc.published_at = s.publishedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   doc.action = `Upgrade ${s.component}.`;
   doc.sources = [{ source: "osv", source_id: id, url: `https://example.com/fixture/${id}` }];
   const v = validateAdvisory(doc);
