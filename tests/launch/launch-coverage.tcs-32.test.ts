@@ -60,9 +60,10 @@ let w: LocalWorker;
 beforeEach(async () => {
   files.set("/npm/modified_id.csv", csv(NPM));
   files.set("/PyPI/modified_id.csv", csv(PYPI));
-  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN } });
-  // This fixture world has two enabled OSV ecosystems.
-  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: ["npm", "PyPI"] })).run();
+  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN }, forward: [osvBase] });
+  // This fixture world has two enabled OSV ecosystems. csv_base: the live
+  // coverage snapshot (TCS-111) reads the CSVs from the local OSV fake.
+  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: ["npm", "PyPI"], csv_base: osvBase })).run();
 });
 afterEach(async () => {
   await w.dispose();
@@ -85,6 +86,13 @@ async function backfill(eco: string): Promise<void> {
   expect(r.code, r.out).toBe(0);
 }
 
+// TCS-111: cov-count reads the live snapshot, written by the daily cron through the production path.
+async function snapshot(): Promise<void> {
+  const worker = await w.mf.getWorker();
+  const r = await worker.scheduled({ cron: "29 5 * * *", scheduledTime: new Date() });
+  expect(r.outcome).toBe("ok");
+}
+
 const launch = (env: Record<string, string> = {}) =>
   run("bash", ["scripts/launch-check.sh"], { BASE_URL: w.url, TOCSIN_CLI: LOCAL_CLI, OSV_BASE: osvBase, ...env });
 
@@ -92,6 +100,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("after the backfill of npm and PyPI, the three coverage checks pass: 8 of 8, exit 0", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await snapshot();
     const r = await launch({ COVERAGE_CHECK: "1" });
     expect(r.out).toContain("ok cov-lodash");
     expect(r.out).toContain("ok cov-django");
@@ -104,6 +113,8 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("with the lodash advisory CVE-2021-23337 removed, cov-lodash FAILs and the script exits 1", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    // The day's snapshot (TCS-111) was taken before the advisory went missing.
+    await snapshot();
     const sub = "SELECT advisory_id FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'";
     await w.db.prepare(`DELETE FROM advisories WHERE id IN (${sub})`).run();
     await w.db.prepare(`DELETE FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'`).run();
@@ -127,6 +138,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
     await backfill("PyPI");
     // OSV lists 9 more npm ids than were imported: 3 of 12 is 25%.
     files.set("/npm/modified_id.csv", csv(NPM, 9));
+    await snapshot();
     const r = await launch({ COVERAGE_CHECK: "1" });
     expect(r.out).toMatch(/FAIL cov-count: .*npm 3 of 12/);
     expect(r.out).not.toMatch(/FAIL cov-count: .*PyPI/);

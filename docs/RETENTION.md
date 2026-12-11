@@ -20,7 +20,7 @@ A fixed set of rows (12 today: the 10 ingesters `osv`, `nvd`, `kev`, `epss`, `no
 
 ## backfill
 
-The OSV backfill progress (TCS-32): one row per OSV ecosystem, keyed by `ecosystem`, written by `POST /v1/internal/import`. A rerun updates the row in place (`imported`, `unchanged`, `skipped`, `last_id`, `done_at`, `coverage_since`), so the table has at most one row per enabled ecosystem (6 today) and does not grow with traffic or with reruns. The row is the resume point of the import and the source of `/v1/check` coverage for the ecosystem, so it is kept for as long as the ecosystem is enabled. No delete job. To import an ecosystem again from the start, an operator runs the workflow again after its `done_at` is set: the first batch resets the counters and keeps `done_at`.
+The OSV backfill progress (TCS-32): one row per OSV ecosystem, keyed by `ecosystem`, written by `POST /v1/internal/import`. A rerun updates the row in place (`imported`, `unchanged`, `skipped`, `last_id`, `done_at`, `coverage_since`), and the daily coverage count (TCS-111, cron `29 5 * * *`, `src/cron/coverage-counts.ts`) overwrites `live_stored`, `live_skipped` and `live_at` in place on the rows that exist and never adds a row, so the table has at most one row per enabled ecosystem (6 today) and does not grow with traffic or with reruns. The row is the resume point of the import and the source of `/v1/check` coverage for the ecosystem, so it is kept for as long as the ecosystem is enabled. No delete job. To import an ecosystem again from the start, an operator runs the workflow again after its `done_at` is set: the first batch resets the counters and keeps `done_at`.
 
 ## KV `cursor:deno-runtime`, `cursor:bun-runtime` (CURSORS namespace)
 

@@ -48,7 +48,7 @@ beforeAll(async () => {
 let w: LocalWorker;
 beforeEach(async () => {
   files.set("/Pub/modified_id.csv", csvOf(PUB.map((r) => String(r.id))));
-  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN } });
+  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN }, forward: [osvBase] });
   await ecosystems(["Pub"]);
 });
 afterEach(async () => {
@@ -56,15 +56,23 @@ afterEach(async () => {
 });
 
 async function ecosystems(list: string[]): Promise<void> {
-  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: list })).run();
+  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: list, csv_base: osvBase })).run();
 }
 
-// A backfill row as POST /v1/internal/import writes it at the end of a run.
+// A backfill row as POST /v1/internal/import writes it at the end of a run,
+// with the live snapshot (TCS-111) holding the same numbers, taken now.
 async function seedBackfill(eco: string, imported: number, skipped: number): Promise<void> {
   await w.db
-    .prepare("INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since) VALUES (?, '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z')")
-    .bind(eco, imported, skipped)
+    .prepare("INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since, live_stored, live_skipped, live_at) VALUES (?, '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z', ?2, ?3, ?4)")
+    .bind(eco, imported, skipped, new Date().toISOString().replace(/\.\d+Z$/, "Z"))
     .run();
+}
+
+// TCS-111: the live coverage snapshot, through the production cron path.
+async function snapshot(): Promise<void> {
+  const worker = await w.mf.getWorker();
+  const r = await worker.scheduled({ cron: "29 5 * * *", scheduledTime: new Date() });
+  expect(r.outcome).toBe("ok");
 }
 
 function run(cmd: string, args: string[], env: Record<string, string>): Promise<{ code: number | null; out: string }> {
@@ -88,8 +96,9 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     // The command line of .github/workflows/backfill.yml.
     const b = await run("node", ["scripts/backfill/run.mjs", "--ecosystem", "Pub", "--batch", "500"], { TOCSIN_URL: w.url, IMPORT_TOKEN: TOKEN, OSV_BASE: osvBase });
     expect(b.code, b.out).toBe(0);
+    await snapshot();
     const r = await launch();
-    expect(covLines(r.out), r.out).toContain("cov-count: Pub 12 of 12 (14 OSV ids, 2 skipped, needs all)");
+    expect(covLines(r.out).join("\n"), r.out).toMatch(/cov-count: Pub 12 of 12 \(14 OSV ids, 2 skipped, backfill 12, live at \S+, needs all\)/);
     expect(covLines(r.out), r.out).toContain("ok cov-count");
     expect(w.unknownUrls).toEqual([]);
   });
@@ -108,7 +117,7 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
   it("3 missing non-skipped ids FAIL: Pub 9 of 12, exit 1", async () => {
     await seedBackfill("Pub", 9, 2);
     const r = await launch();
-    expect(r.out).toContain("cov-count: Pub 9 of 12 (14 OSV ids, 2 skipped, needs all)");
+    expect(r.out).toMatch(/cov-count: Pub 9 of 12 \(14 OSV ids, 2 skipped, backfill 9, live at \S+, needs all\)/);
     expect(r.out).toMatch(/FAIL cov-count: .*Pub 9 of 12/);
     expect(r.out).not.toContain("ok cov-count");
     expect(r.code).toBe(1);
@@ -119,7 +128,7 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     const r = await launch();
     expect(r.out).toMatch(/FAIL cov-count: .*Pub 11 of 12/);
     const knob = await launch({ COV_SMALL_IDS: "10" });
-    expect(covLines(knob.out), knob.out).toContain("cov-count: Pub 11 of 12 (14 OSV ids, 2 skipped, needs 90%)");
+    expect(covLines(knob.out).join("\n"), knob.out).toMatch(/cov-count: Pub 11 of 12 \(14 OSV ids, 2 skipped, backfill 11, live at \S+, needs 90%\)/);
     expect(covLines(knob.out), knob.out).toContain("ok cov-count");
   });
 
@@ -128,18 +137,18 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     files.set("/npm/modified_id.csv", csvOf(fakeIds("npm", 60)));
     await seedBackfill("npm", 54, 0);
     const pass = await launch();
-    expect(covLines(pass.out), pass.out).toContain("cov-count: npm 54 of 60 (60 OSV ids, 0 skipped, needs 90%)");
+    expect(covLines(pass.out).join("\n"), pass.out).toMatch(/cov-count: npm 54 of 60 \(60 OSV ids, 0 skipped, backfill 54, live at \S+, needs 90%\)/);
     expect(covLines(pass.out), pass.out).toContain("ok cov-count");
 
-    await w.db.prepare("UPDATE backfill SET imported = 53 WHERE ecosystem = 'npm'").run();
+    await w.db.prepare("UPDATE backfill SET imported = 53, live_stored = 53 WHERE ecosystem = 'npm'").run();
     const short = await launch();
     expect(short.out).toMatch(/FAIL cov-count: .*npm 53 of 60/);
 
     // Exactly COV_SMALL_IDS ids: the percent rule, not "all".
     files.set("/npm/modified_id.csv", csvOf(fakeIds("npm", 50)));
-    await w.db.prepare("UPDATE backfill SET imported = 45 WHERE ecosystem = 'npm'").run();
+    await w.db.prepare("UPDATE backfill SET imported = 45, live_stored = 45 WHERE ecosystem = 'npm'").run();
     const edge = await launch();
-    expect(covLines(edge.out), edge.out).toContain("cov-count: npm 45 of 50 (50 OSV ids, 0 skipped, needs 90%)");
+    expect(covLines(edge.out).join("\n"), edge.out).toMatch(/cov-count: npm 45 of 50 \(50 OSV ids, 0 skipped, backfill 45, live at \S+, needs 90%\)/);
     expect(covLines(edge.out), edge.out).toContain("ok cov-count");
   });
 
@@ -147,15 +156,16 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     files.set("/Pub/modified_id.csv", csvOf(WITHDRAWN.concat("MAL-2026-9101")));
     await seedBackfill("Pub", 0, 3);
     const r = await launch();
-    expect(covLines(r.out), r.out).toContain("cov-count: Pub 0 of 0 (3 OSV ids, 3 skipped, needs all)");
+    expect(covLines(r.out).join("\n"), r.out).toMatch(/cov-count: Pub 0 of 0 \(3 OSV ids, 3 skipped, backfill 0, live at \S+, needs all\)/);
     expect(covLines(r.out), r.out).toContain("ok cov-count");
   });
 
+  // TCS-111: cov-count reads live_skipped now; a row without it FAILs the same way, by name.
   it("a coverage row with no skipped count FAILs cov-count by name, never read as 0", async () => {
     const fake = createServer((req, res) => {
       if (req.url === "/v1/status") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ sources: [], cursor: 0, coverage: [{ ecosystem: "Pub", since: null, complete: true, imported: 12 }] }));
+        res.end(JSON.stringify({ sources: [], cursor: 0, coverage: [{ ecosystem: "Pub", since: null, complete: true, imported: 12, live_stored: 12, live_at: new Date().toISOString() }] }));
         return;
       }
       res.writeHead(404);
@@ -164,7 +174,7 @@ describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
     await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
     try {
       const r = await launch({}, `http://127.0.0.1:${(fake.address() as AddressInfo).port}`);
-      expect(r.out).toMatch(/FAIL cov-count: .*Pub \(no skipped count in \/v1\/status\)/);
+      expect(r.out).toMatch(/FAIL cov-count: .*Pub \(no live count in \/v1\/status\)/);
       expect(r.out).not.toContain("ok cov-count");
       expect(r.code).toBe(1);
     } finally {

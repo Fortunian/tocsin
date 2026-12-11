@@ -65,7 +65,9 @@ export interface LocalWorker {
 }
 
 // `text` adds plain text bindings (TCS-32: IMPORT_TOKEN for the import route).
-export async function startLocalWorker(opts: { text?: Record<string, string> } = {}): Promise<LocalWorker> {
+// `forward` lists URL prefixes of local test servers (TCS-111: the OSV fake the
+// coverage snapshot cron reads); those requests are passed to them, not refused.
+export async function startLocalWorker(opts: { text?: Record<string, string>; forward?: string[] } = {}): Promise<LocalWorker> {
   const unknownUrls: string[] = [];
   // Miniflare 5 option shape: one worker with a config (manifest + env bindings) and dev options.
   const mf = new Miniflare({
@@ -90,6 +92,9 @@ export async function startLocalWorker(opts: { text?: Record<string, string> } =
             type: "fetcher",
             handler: (req) => {
               if (Object.hasOwn(ROUTES, req.url)) return new MfResponse(ROUTES[req.url], { status: 200 });
+              if ((opts.forward ?? []).some((p) => req.url.startsWith(p))) {
+                return fetch(req.url).then(async (r) => new MfResponse(await r.text(), { status: r.status }));
+              }
               unknownUrls.push(req.url);
               return new MfResponse("launch-check fake: unknown URL", { status: 599 });
             },

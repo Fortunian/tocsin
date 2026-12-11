@@ -4,6 +4,7 @@ import type { Ingester } from "../ingest/types";
 import { enqueueDependencyMatches } from "../queue/dependency-match";
 import { enqueueDeliveries, sweepDeliveries } from "../queue/enqueue";
 import { runActionReportRetention } from "./action-reports-retention";
+import { COVERAGE_COUNT_CRON, runCoverageCounts } from "./coverage-counts";
 import { runDeliveryRetention } from "./deliveries-retention";
 import { reencryptWebhookSecrets } from "./reencrypt-secrets";
 import { runKeyRetention } from "./retention";
@@ -38,6 +39,12 @@ export async function runCron(
     const results = await Promise.allSettled([runDeliveryRetention(env, now), runSendCounterRetention(env, now), runActionReportRetention(env, now), runSocialRetention(env, now)]);
     const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) throw failed.reason;
+    return;
+  }
+  // Daily (05:29Z): the live coverage snapshot (TCS-111). Routed before the
+  // ingest fallthrough, so this cron runs no ingester.
+  if (event.cron === COVERAGE_COUNT_CRON) {
+    await runCoverageCounts(env, new Date());
     return;
   }
   await runIngesters(env, registry, () => new Date());

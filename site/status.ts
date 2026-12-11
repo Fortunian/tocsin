@@ -21,6 +21,10 @@ export interface CoverageRow {
   complete: boolean;
   imported: number | null;
   skipped: number | null;
+  // TCS-111: the daily live snapshot; null for a runtime and before the first snapshot.
+  live_stored: number | null;
+  live_skipped: number | null;
+  live_at: string | null;
 }
 
 export interface StatusData {
