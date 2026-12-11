@@ -90,7 +90,8 @@ export async function seedAdvisory(o: AdvOpts = {}): Promise<{ id: string; curso
   const id = "tcs_" + crypto.randomUUID().replace(/-/g, "").slice(0, 26).toUpperCase();
   const cursor = o.cursor ?? nextCursor();
   const doc = docFor({ id, cursor, ecosystem: o.ecosystem ?? "npm", component: o.component ?? "left-pad", cve: o.cve });
-  doc.published_at = o.publishedAt ?? "2026-10-21T00:00:00Z";
+  // Default: now. A fixed date ages past webhooks.max_event_age_days as the real clock moves.
+  doc.published_at = o.publishedAt ?? new Date().toISOString();
   const doc_json = JSON.stringify(doc);
   await env.DB.prepare(
     `INSERT INTO advisories (id, cve_primary, ecosystem, component, severity_label, exploited, published_at, modified_at, doc_json, cursor)
