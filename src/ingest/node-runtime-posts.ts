@@ -2,7 +2,9 @@
 // One row per post URL. ok and empty are terminal (the newest feed post in
 // state ok or empty is read again, because Node edits a post in place);
 // pending waits for next_check_at; failed retries until next_check_at is
-// NULL, and is then terminal. A post that reaches max_attempts is empty.
+// NULL, and is then terminal. A recent post that is incomplete or has no CVE
+// heading is empty after max_attempts reads. A pending pre-announcement has no
+// read cap: older than pre_announcement_max_days it is failed with no next check.
 
 export type PostState = "ok" | "empty" | "pending" | "failed";
 
@@ -32,6 +34,16 @@ export const POST_SQL = {
   unread:
     "SELECT 1 AS r FROM node_runtime_posts WHERE state IN ('failed', 'empty', 'ok') AND published >= ? " +
     "AND (state = 'failed' OR (state = 'empty' AND last_error IS NOT NULL) OR (state = 'ok' AND unemitted > 0)) LIMIT 1",
+  // idx_node_runtime_posts_state_next (state IN): a recent pre-announcement
+  // (published within retry_incomplete_days of now, bind 1) that is pending, or
+  // that was abandoned, holds node coverage back (TCS-109). The marker
+  // ": pre-announcement with no release after " is in the failed note (after N
+  // days) and in the legacy empty note of the old read cap (after N reads).
+  // Bind 2 is the code fallback of retry_incomplete_days.
+  preAnnouncementHold:
+    "SELECT 1 AS held FROM node_runtime_posts WHERE state IN ('pending', 'failed', 'empty') " +
+    "AND published >= strftime('%Y-%m-%dT%H:%M:%SZ', ?, '-' || COALESCE((SELECT CAST(json_extract(config_json, '$.retry_incomplete_days') AS INTEGER) FROM sources WHERE id = 'node-runtime'), ?) || ' days') " +
+    "AND (state = 'pending' OR last_error LIKE '%: pre-announcement with no release after %') LIMIT 1",
   write:
     "INSERT INTO node_runtime_posts (url, published, state, attempts, last_error, parser_rev, next_check_at, updated_at, title, unemitted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
     "ON CONFLICT(url) DO UPDATE SET published = excluded.published, state = excluded.state, attempts = excluded.attempts, last_error = excluded.last_error, " +
