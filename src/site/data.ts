@@ -2,7 +2,7 @@ import type { Freshness } from "../../site/freshness";
 import type { LatestRow } from "../../site/landing";
 import type { StatusData, StatusSource } from "../../site/status";
 import type { Env } from "../env";
-import { byEcosystem, coverageFor } from "../check/coverage";
+import { byEcosystem, coverageFor, heldFrom, nodeHoldStatement } from "../check/coverage";
 import { RUNTIMES } from "../check/parsers/runtimes";
 import { LEDGER_TABLES, ledgerSql, toLedgerCounts, type LedgerRow } from "../ingest/ledgers";
 import { OSV_CONFIG_SQL, readConfig } from "../ingest/osv";
@@ -135,11 +135,12 @@ export async function loadHome(env: Env): Promise<Home> {
 // With `ledger: true` the same batch also reads one grouped count per ledger
 // table (LEDGER_TABLES), attached to its source when that source is enabled.
 // With `coverage: true` the batch also reads the backfill rows and the osv
-// config, for one coverage row per enabled OSV ecosystem and per runtime.
+// config, for one coverage row per enabled OSV ecosystem and per runtime, and
+// the node-runtime pre-announcement hold (TCS-109).
 // Home and the badge call it without the options and make neither read.
 export async function loadStatus(db: D1Database, opts: { ledger?: boolean; coverage?: boolean } = {}): Promise<StatusData> {
   const ledgers = opts.ledger ? Object.entries(LEDGER_TABLES) : [];
-  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL)] : [];
+  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL), nodeHoldStatement(db, new Date())] : [];
   const [sources, cursor, ...rest] = await db.batch([
     db.prepare(STATUS_SOURCES_SQL),
     db.prepare(STATUS_CURSOR_SQL),
@@ -155,7 +156,7 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
   });
   const data: StatusData = { sources: list, cursor: max === null ? 0 : max };
   if (opts.coverage) {
-    const [backfillRes, cfgRes] = rest.slice(ledgers.length);
+    const [backfillRes, cfgRes, holdRes] = rest.slice(ledgers.length);
     const backfill = backfillRes.results as unknown as { ecosystem: string; coverage_since: string | null; done_at: string | null; imported: number; unchanged: number; skipped: number; live_stored: number | null; live_skipped: number | null; live_at: string | null }[];
     const cfgRow = cfgRes.results[0] as { config_json: string } | undefined;
     let osvEcosystems: string[];
@@ -166,7 +167,7 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
       console.error(JSON.stringify({ lane: "site", step: "osv-config", err: errText(err) }));
       osvEcosystems = backfill.map((b) => b.ecosystem);
     }
-    const rows = { backfill, sources: list.map((s) => ({ id: s.id, coverage_since: s.coverage_since })) };
+    const rows = { backfill, sources: list.map((s) => ({ id: s.id, coverage_since: s.coverage_since })), held: heldFrom(holdRes) };
     const seen = new Map(backfill.map((b) => [b.ecosystem, b.imported + b.unchanged]));
     const skippedBy = new Map(backfill.map((b) => [b.ecosystem, b.skipped]));
     const liveBy = new Map(backfill.map((b) => [b.ecosystem, { live_stored: b.live_stored, live_skipped: b.live_skipped, live_at: b.live_at }]));

@@ -207,17 +207,19 @@ describe("pre-announcement (pre-announcement)", () => {
     expect(stored?.n).toBe(10);
   });
 
-  it("pre-announcement old: a pre-announcement older than 365 days is read again after pending_old_recheck_minutes (10080)", async () => {
+  // TCS-109: the weekly recheck of an old pre-announcement is gone. A
+  // pre-announcement older than pre_announcement_max_days (30) is failed_terminal.
+  it("pre-announcement old: a pre-announcement older than 30 days is failed_terminal with one warning on its first read and is not read at +10080 min", async () => {
     const old = POSTS[3].link;
     await readAllBut(old);
     const fake = createRuntimeFake(routes({ [old]: preHtml }));
     const r = await nodeRuntime.run(ctxAt(fake.fetch, NOW));
     expect(r.errors).toEqual([]);
-    expect(await nodePostRow(old)).toMatchObject({ state: "pending", next_check_at: iso(NOW + 10080 * MIN) });
-    await nodeRuntime.run(ctxAt(fake.fetch, NOW + 10079 * MIN));
-    expect(fake.count(old)).toBe(1);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings?.[0]).toMatch(/: pre-announcement with no release after 30 days, not read again$/);
+    expect(await nodePostRow(old)).toMatchObject({ state: "failed", next_check_at: null });
     await nodeRuntime.run(ctxAt(fake.fetch, NOW + 10080 * MIN));
-    expect(fake.count(old)).toBe(2);
+    expect(fake.count(old)).toBe(1);
   });
 });
 
@@ -253,9 +255,8 @@ describe("recent post with no CVE heading (recent no CVE)", () => {
 });
 
 describe("pending attempt cap (pending cap)", () => {
-  // TCS-69 round 2: a pre-announcement that never turns into a release is
-  // terminal empty after max_attempts reads, with one warning.
-  it("pending cap: a pre-announcement that is not the newest post is empty after max_attempts reads, then never read", async () => {
+  // TCS-109: a pre-announcement has no read cap. max_attempts does not apply to it.
+  it("pending cap: a pre-announcement that is not the newest post is still pending after max_attempts reads, with no warning, and is read again at +60 min", async () => {
     const link = `${BASE}tcs-69-stale-pre`;
     const extra = [{ link, published: iso(NOW - 20 * DAY).replace(/\.\d{3}Z$/, "Z") }];
     await readAllBut();
@@ -268,23 +269,24 @@ describe("pending attempt cap (pending cap)", () => {
     expect(await nodePostRow(link)).toMatchObject({ state: "pending", attempts: 2 });
     const r3 = await nodeRuntime.run(ctxAt(fake.fetch, NOW + 120 * MIN, cfg));
     expect(r3.errors).toEqual([]);
-    expect(r3.warnings).toEqual(["tcs-69-stale-pre: pre-announcement with no release after 3 reads, not read again"]);
-    expect(await nodePostRow(link)).toMatchObject({ state: "empty", attempts: 3, next_check_at: null });
-    const r4 = await nodeRuntime.run(ctxAt(fake.fetch, NOW + 30 * DAY, cfg));
-    expect(r4.warnings).toBeUndefined();
-    expect(fake.count(link)).toBe(3);
+    expect(r3.warnings).toBeUndefined();
+    expect(await nodePostRow(link)).toMatchObject({ state: "pending", attempts: 3, next_check_at: iso(NOW + 180 * MIN) });
+    await nodeRuntime.run(ctxAt(fake.fetch, NOW + 180 * MIN, cfg));
+    expect(fake.count(link)).toBe(4);
   });
 
-  it("pending cap: the newest feed post in state empty is still read each run, so its release is found; no new warning", async () => {
+  // TCS-109: a legacy empty row of a pre-announcement younger than 30 days
+  // is pending again on its next read, then read at its next check.
+  it("pending cap: the newest feed post in legacy state empty is read, is pending again, and its release is found at the next check; no new warning", async () => {
     await readAllBut(OCT);
     await seedNodePosts([{ url: OCT, published: pubOf(OCT), state: "empty", attempts: 10 }]);
     const pre = createRuntimeFake(routes({ [OCT]: preHtml }));
     const r1 = await nodeRuntime.run(ctxAt(pre.fetch, NOW));
     expect(pre.count(OCT)).toBe(1);
     expect(r1.warnings).toBeUndefined();
-    expect(await nodePostState(OCT)).toBe("empty");
+    expect(await nodePostRow(OCT)).toMatchObject({ state: "pending", attempts: 1, next_check_at: iso(NOW + 60 * MIN) });
     const rel = createRuntimeFake(routes());
-    const r2 = await nodeRuntime.run(ctxAt(rel.fetch, NOW + 10 * MIN));
+    const r2 = await nodeRuntime.run(ctxAt(rel.fetch, NOW + 60 * MIN));
     expect(r2.upserted).toBe(10);
     expect(await nodePostRow(OCT)).toMatchObject({ state: "ok", attempts: 0 });
   });

@@ -123,7 +123,8 @@ describe("walk from an empty ledger (walk)", () => {
     // The walk continued past the incomplete post in the same run.
     for (const url of NEWER_THAN_INCOMPLETE) expect((await nodePostRow(url))?.state, url).toBe("ok");
     expect(await nodePostRow(NO_UPDATES)).toMatchObject({ state: "empty" });
-    expect(await nodePostRow(PRE_2019)).toMatchObject({ state: "pending" });
+    // TCS-109: a pre-announcement older than 30 days is failed_terminal.
+    expect(await nodePostRow(PRE_2019)).toMatchObject({ state: "failed", next_check_at: null });
     const rows = await env.DB.prepare("SELECT COUNT(*) AS n FROM node_runtime_posts").first<{ n: number }>();
     expect(rows?.n).toBe(48);
 
