@@ -21,7 +21,19 @@
 #   HARNESS_CONSOLE_URL   the harness console base URL (repo variable)   required to send
 #   HARNESS_ALERT_TOKEN   the bearer token of /api/beat (repo secret)    required to send
 #   RUN_URL               the Actions run URL the alert names            optional
+#   ALERT_TIMEOUT_S       curl --max-time of the POST, seconds           default 15
+#   ALERT_LINE_MAX        max chars of the joined FAIL lines in the beat default 1500
+# The two defaults are documented fallbacks; set the env value to change them.
 set -uo pipefail
+
+ALERT_TIMEOUT_S="${ALERT_TIMEOUT_S:-15}"
+ALERT_LINE_MAX="${ALERT_LINE_MAX:-1500}"
+for knob in ALERT_TIMEOUT_S ALERT_LINE_MAX; do
+  if ! [[ "${!knob}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::alert: not sent: $knob must be a positive whole number, got '${!knob}'"
+    exit 1
+  fi
+done
 
 if [[ $# -ne 2 ]]; then
   echo "::error::alert: not sent: usage: launch-check-alert.sh <check-output-file> <state-file>"
@@ -80,11 +92,12 @@ jq -cn \
   --arg akey "launch-check:tocsin:$hash" \
   --arg run "${RUN_URL:-no run URL}" \
   --arg lines "$lines" \
-  '{kind: "fleet_alert", project: "tocsin", akey: $akey, line: ("tocsin launch-check FAIL (\($run)): " + ($lines | .[0:1500]))}' >"$WORK/beat.json"
+  --argjson max "$ALERT_LINE_MAX" \
+  '{kind: "fleet_alert", project: "tocsin", akey: $akey, line: ("tocsin launch-check FAIL (\($run)): " + ($lines | .[0:$max]))}' >"$WORK/beat.json"
 # The token goes in a header file, not on the command line.
 printf 'Authorization: Bearer %s\n' "$HARNESS_ALERT_TOKEN" >"$WORK/auth.h"
 
-code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST \
+code="$(curl -sS --max-time "$ALERT_TIMEOUT_S" -o /dev/null -w '%{http_code}' -X POST \
   -H @"$WORK/auth.h" -H 'Content-Type: application/json' \
   --data-binary @"$WORK/beat.json" "$URL/api/beat" 2>"$WORK/curl.err")"
 rc=$?

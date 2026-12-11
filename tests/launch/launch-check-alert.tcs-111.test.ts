@@ -185,6 +185,28 @@ describe("launch-check-alert.sh: one alert per new failure state (TCS-111)", () 
     expect(r.out).toContain("alert: none (no FAIL lines)");
     expect(posts).toHaveLength(0);
   });
+
+  it("10. ALERT_LINE_MAX is a knob: the joined FAIL lines are cut to it (default 1500)", async () => {
+    const prefix = "tocsin launch-check FAIL (https://github.com/Fortunian/tocsin/actions/runs/1): ";
+    const r = await alert(RED, { ALERT_LINE_MAX: "20" });
+    expect(r.code, r.out).toBe(0);
+    expect(String(posts[0].body.line)).toBe(prefix + "FAIL cov-count: unde");
+    posts = [];
+    const long = RED + "\nFAIL cov-x: " + "y".repeat(3000);
+    const d = await alert(long);
+    expect(d.code, d.out).toBe(0);
+    expect(String(posts[0].body.line).length).toBe(prefix.length + 1500);
+  });
+
+  it("11. a bad ALERT_TIMEOUT_S or ALERT_LINE_MAX: exit 1, an ::error:: line, 0 POSTs", async () => {
+    for (const env of [{ ALERT_TIMEOUT_S: "abc" }, { ALERT_LINE_MAX: "0" }]) {
+      const r = await alert(RED, env);
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/^::error::alert: not sent: ALERT_(TIMEOUT_S|LINE_MAX) must be/m);
+    }
+    expect(posts).toHaveLength(0);
+    expect(state()).toBeNull();
+  });
 });
 
 describe("launch-check.yml: the alert step (TCS-111)", () => {
