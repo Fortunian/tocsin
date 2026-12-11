@@ -6,9 +6,12 @@ import { runCheck } from "../../src/check/run";
 import { clearNodeLedger, seedNodePosts } from "../ingest/node-ledger-seed.tcs-69";
 
 // TCS-109: node coverage is not complete while a recent pre-announcement row
-// is pending or abandoned, on GET /v1/status, GET /status and in the coverage
-// block of /v1/check, through the production routes. The routes read the wall
-// clock, so the rows are dated from Date.now().
+// is abandoned, on GET /v1/status, GET /status and in the coverage block of
+// /v1/check, through the production routes. TCS-113 changed two premises: a
+// pending pre-announcement inside pre_announcement_max_days is a pending
+// release, not a hold (tests/routes/pending-release.tcs-113.test.ts), and the
+// hold window is pre_announcement_max_days + abandoned_hold_days. The routes
+// read the wall clock, so the rows are dated from Date.now().
 const BASE = "https://nodejs.org/en/blog/vulnerability/";
 const SINCE = "2018-03-01T00:00:00Z";
 const DAY = 86_400_000;
@@ -57,16 +60,28 @@ describe("node coverage hold (coverage-hold)", () => {
     expect(a.skipped).toEqual([]);
   });
 
-  it("/v1/status and /status: a pending pre-announcement published 2 days ago makes node complete false (partial)", async () => {
+  it("/v1/status and /status: a pending pre-announcement published 2 days ago leaves node complete (TCS-113: a pending release)", async () => {
     await row(`${BASE}tcs-109-pending`, ago(2), "pending", null, new Date(Date.now() + 3_600_000).toISOString());
-    expect(await statusNode()).toEqual({ ecosystem: "node", since: SINCE, complete: false });
+    expect(await statusNode()).toEqual({ ecosystem: "node", since: SINCE, complete: true });
+    const res = await exports.default.fetch("https://tocsin.test/status", { headers: { "CF-Connecting-IP": nextIp() } });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toMatch(new RegExp(`<tr><td>node</td><td class="nowrap">${SINCE}</td><td>`));
+    expect(html).not.toContain(`<tr><td>node</td><td class="nowrap">${SINCE}</td><td>partial</td>`);
+  });
+
+  it("/v1/check: the same row leaves the node coverage block complete, and node=24.3.0 is not skipped as partial_coverage (TCS-113)", async () => {
+    await row(`${BASE}tcs-109-pending`, ago(2), "pending", null, new Date(Date.now() + 3_600_000).toISOString());
+    const a = await checkNode("node=24.3.0");
+    expect(a.coverage.map((c) => ({ ecosystem: c.ecosystem, since: c.since, complete: c.complete }))).toEqual([{ ecosystem: "node", since: SINCE, complete: true }]);
+    expect(a.skipped).not.toContainEqual(expect.objectContaining({ reason: "partial_coverage" }));
+  });
+
+  it("an abandoned row 40 days old makes node complete false (partial) on /status and node=24.3.0 is skipped as partial_coverage", async () => {
+    await row(`${BASE}tcs-109-abandoned`, ago(40), "failed", `${BASE}x: pre-announcement with no release after 30 days`);
     const res = await exports.default.fetch("https://tocsin.test/status", { headers: { "CF-Connecting-IP": nextIp() } });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain(`<tr><td>node</td><td class="nowrap">${SINCE}</td><td>partial</td><td>-</td></tr>`);
-  });
-
-  it("/v1/check: the same row makes the node coverage block complete false, and node=24.3.0 is skipped as partial_coverage", async () => {
-    await row(`${BASE}tcs-109-pending`, ago(2), "pending", null, new Date(Date.now() + 3_600_000).toISOString());
     const a = await checkNode("node=24.3.0");
     expect(a.coverage).toEqual([{ ecosystem: "node", since: SINCE, complete: false }]);
     expect(a.skipped).toContainEqual(expect.objectContaining({ reason: "partial_coverage", since: SINCE }));
@@ -93,12 +108,12 @@ describe("node coverage hold (coverage-hold)", () => {
     expect((await checkNode("node=24.3.0")).coverage).toEqual([{ ecosystem: "node", since: SINCE, complete: false }]);
   });
 
-  it("retry_incomplete_days from config_json bounds the window: 10 days makes a 20-day-old pending row not hold", async () => {
+  it("abandoned_hold_days from config_json bounds the window (TCS-113): 5 days makes a 40-day-old abandoned row not hold", async () => {
     const seeded = (await env.DB.prepare("SELECT config_json FROM sources WHERE id = 'node-runtime'").first<{ config_json: string }>())!.config_json;
     try {
-      await row(`${BASE}tcs-109-window`, ago(20), "pending", null);
+      await row(`${BASE}tcs-109-window`, ago(40), "failed", `${BASE}x: pre-announcement with no release after 30 days`);
       expect((await statusNode())?.complete).toBe(false);
-      await env.DB.prepare("UPDATE sources SET config_json = json_set(config_json, '$.retry_incomplete_days', 10) WHERE id = 'node-runtime'").run();
+      await env.DB.prepare("UPDATE sources SET config_json = json_set(config_json, '$.abandoned_hold_days', 5) WHERE id = 'node-runtime'").run();
       expect((await statusNode())?.complete).toBe(true);
     } finally {
       await env.DB.prepare("UPDATE sources SET config_json = ? WHERE id = 'node-runtime'").bind(seeded).run();
@@ -119,7 +134,7 @@ describe("node coverage hold (coverage-hold)", () => {
     const node = await runCheck(db, [{ ecosystem: "node", name: "node", version: "24.3.0" }], []);
     expect(sizes[1] - sizes[0]).toBe(1);
     expect(npm.coverage.map((c) => c.ecosystem)).toEqual(["npm"]);
-    expect(node.coverage).toEqual([{ ecosystem: "node", since: SINCE, complete: false }]);
+    expect(node.coverage.map((c) => ({ ecosystem: c.ecosystem, since: c.since, complete: c.complete }))).toEqual([{ ecosystem: "node", since: SINCE, complete: true }]);
   });
 
   it("EXPLAIN: on 500 ledger rows the hold read uses idx_node_runtime_posts_state_next, no full scan", async () => {
@@ -127,8 +142,8 @@ describe("node coverage hold (coverage-hold)", () => {
     await seedNodePosts(
       Array.from({ length: 500 }, (_, i) => ({ url: `${BASE}tcs-109-explain-${i}`, published: ago(i), state: states[i % 4], next_check_at: null })),
     );
-    expect(POST_SQL.preAnnouncementHold).toBeTypeOf("string");
-    const plan = (await env.DB.prepare(`EXPLAIN QUERY PLAN ${POST_SQL.preAnnouncementHold}`).bind(new Date().toISOString(), NODE_DEFAULTS.retry_incomplete_days).all<{ detail: string }>()).results
+    expect(POST_SQL.nodeRelease).toBeTypeOf("string");
+    const plan = (await env.DB.prepare(`EXPLAIN QUERY PLAN ${POST_SQL.nodeRelease}`).bind(new Date().toISOString(), NODE_DEFAULTS.pre_announcement_max_days, NODE_DEFAULTS.abandoned_hold_days).all<{ detail: string }>()).results
       .map((r) => r.detail)
       .join("\n");
     expect(plan).toContain("idx_node_runtime_posts_state_next");

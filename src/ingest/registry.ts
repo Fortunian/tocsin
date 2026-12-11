@@ -28,9 +28,10 @@ export const defaultRegistry: Record<string, Ingester> = {
 
 // sources is a fixed set of rows (docs/RETENTION.md); this scan is bounded.
 export const ENABLED_SOURCES_SQL = "SELECT id, kind, config_json, coverage_since FROM sources WHERE enabled = 1 ORDER BY id";
-// A NULL warning keeps the stored last_warning (COALESCE).
-const MARK_OK = "UPDATE sources SET last_run_at = ?, last_ok_at = ?, last_error = NULL, last_warning = COALESCE(?, last_warning) WHERE id = ?";
-const MARK_FAILED = "UPDATE sources SET last_run_at = ?, last_error = ?, last_warning = COALESCE(?, last_warning) WHERE id = ?";
+// last_warning holds only the warnings of this run: a run with none (or a
+// thrown run, whose warnings are not known) writes NULL (TCS-113).
+const MARK_OK = "UPDATE sources SET last_run_at = ?, last_ok_at = ?, last_error = NULL, last_warning = ? WHERE id = ?";
+const MARK_FAILED = "UPDATE sources SET last_run_at = ?, last_error = ?, last_warning = ? WHERE id = ?";
 const MAX_ERROR_CHARS = 1000;
 
 export type SourceOutcome =

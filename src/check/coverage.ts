@@ -13,18 +13,36 @@ import { baseEcosystem } from "../ingest/osv";
 export const COVERAGE_SQL = "SELECT ecosystem, coverage_since, done_at FROM backfill";
 export const SOURCE_COVERAGE_SQL = "SELECT id, coverage_since FROM sources WHERE enabled = 1";
 
+// A security release that is pre-announced and not out yet (TCS-113). It is
+// not a coverage gap. `post` is the last path segment of `url`.
+export interface PendingRelease {
+  post: string;
+  url: string;
+  published: string;
+}
+
 export interface Coverage {
   ecosystem: string;
   since: string | null;
   complete: boolean;
+  // Present only while a pending release exists.
+  pending_release?: PendingRelease;
+}
+
+// The release state of one source (nodeHoldStatement): `held` is true when
+// its coverage is held back (TCS-109: an abandoned or overdue node
+// pre-announcement); `pending_release` names a pre-announcement inside its window.
+export interface SourceHold {
+  source: string;
+  held: boolean;
+  pending_release?: PendingRelease;
 }
 
 export interface CoverageRows {
   backfill: { ecosystem: string; coverage_since: string | null; done_at: string | null }[];
   sources: { id: string; coverage_since: string | null }[];
-  // Source ids whose coverage is held back (TCS-109: a recent node
-  // pre-announcement pending or abandoned). Absent: none.
-  held?: string[];
+  // Absent: no source is held and none has a pending release.
+  held?: SourceHold[];
 }
 
 export type CoverageOwner = { table: "backfill"; key: string } | { table: "sources"; key: string };
@@ -55,24 +73,33 @@ export const byEcosystem = (a: string, b: string) => {
   return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
 };
 
-// The hold read of node-runtime (POST_SQL.preAnnouncementHold), for the same
+// The release read of node-runtime (POST_SQL.nodeRelease), for the same
 // batch as the coverage reads.
 export function nodeHoldStatement(db: D1Database, now: Date): D1PreparedStatement {
-  return db.prepare(POST_SQL.preAnnouncementHold).bind(now.toISOString(), NODE_DEFAULTS.retry_incomplete_days);
+  return db.prepare(POST_SQL.nodeRelease).bind(now.toISOString(), NODE_DEFAULTS.pre_announcement_max_days, NODE_DEFAULTS.abandoned_hold_days);
 }
 
-// The held source ids from the result of nodeHoldStatement.
-export function heldFrom(res: D1Result): string[] {
-  return res.results.length > 0 ? ["node-runtime"] : [];
+const lastSegment = (url: string) => url.split("/").filter((x) => x !== "").pop() ?? url;
+
+// The node-runtime release state from the result of nodeHoldStatement: [] when
+// it is neither held nor has a pending release.
+export function heldFrom(res: D1Result): SourceHold[] {
+  const r = res.results[0] as { pending: string | null; held: number | null } | undefined;
+  if (!r) return [];
+  const held = r.held === 1;
+  const p = r.pending === null ? null : (JSON.parse(r.pending) as { url: string; published: string });
+  if (!held && p === null) return [];
+  return [{ source: "node-runtime", held, ...(p ? { pending_release: { post: lastSegment(p.url), url: p.url, published: p.published } } : {}) }];
 }
 
 // One entry per distinct ecosystem, sorted. A backfill row is complete when
 // it has done_at; a source row when it has coverage_since and is not held.
-// No row: partial.
+// No row: partial. A pending release is reported on its entry and does not
+// make it partial.
 export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[] {
   const backfill = new Map(rows.backfill.map((r) => [r.ecosystem, r]));
   const sources = new Map(rows.sources.map((r) => [r.id, r]));
-  const held = new Set(rows.held ?? []);
+  const holds = new Map((rows.held ?? []).map((h) => [h.source, h]));
   return [...new Set(ecosystems)].sort(byEcosystem).map((ecosystem) => {
     const owner = coverageOwner(ecosystem);
     if (owner.table === "backfill") {
@@ -80,6 +107,9 @@ export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[
       return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.done_at !== null };
     }
     const r = sources.get(owner.key);
-    return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.coverage_since !== null && !held.has(owner.key) };
+    const hold = holds.get(owner.key);
+    const c: Coverage = { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.coverage_since !== null && !hold?.held };
+    if (hold?.pending_release) c.pending_release = hold.pending_release;
+    return c;
   });
 }
