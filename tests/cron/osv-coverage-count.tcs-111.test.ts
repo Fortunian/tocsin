@@ -1,13 +1,14 @@
 // TCS-111: the daily OSV coverage count. It writes live_stored (distinct OSV
-// ids stored now, backfill plus incremental cron) and live_skipped (ids in
-// OSV's current modified_id.csv that the ingest skips by prefix) to the
+// ids stored now, backfill plus incremental cron) and live_skipped (the MAL-
+// ids in OSV's current modified_id.csv plus the withdrawn part of the backfill
+// skipped count) to the
 // backfill row of each enabled ecosystem. OSV is the test-mode fake of the
 // seam (tests/ingest/osv-fake.ts): 0 network calls. Every id is SYNTHETIC.
 import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/index";
-import { LIVE_STORED_SQL, runOsvCoverageCount } from "../../src/cron/osv-coverage-count";
+import { LIVE_STORED_SQL, liveSkipped, runOsvCoverageCount } from "../../src/cron/osv-coverage-count";
 import { DELIVERY_RETENTION_AUDIT_KEY } from "../../src/cron/deliveries-retention";
 import { DELIVERY_RETENTION_CRON } from "../../src/cron/run";
 import { countCsvIds, OsvFormatError, OsvHttpError } from "../../src/ingest/osv-client";
@@ -126,8 +127,27 @@ describe("runOsvCoverageCount", () => {
     expect(await runOsvCoverageCount(env, NOW, fetchFn)).toEqual({ counted: 3 });
 
     expect(await row("Debian")).toEqual({ ecosystem: "Debian", imported: 1, skipped: 0, live_stored: 1, live_skipped: 0, live_counted_at: NOW.toISOString() });
-    expect(await row("npm")).toEqual({ ecosystem: "npm", imported: 1, skipped: 223, live_stored: 2, live_skipped: 3, live_counted_at: NOW.toISOString() });
+    // npm: 3 MAL- ids in the CSV now, backfill skipped 223, so 220 withdrawn: live_skipped 223.
+    expect(await row("npm")).toEqual({ ecosystem: "npm", imported: 1, skipped: 223, live_stored: 2, live_skipped: 223, live_counted_at: NOW.toISOString() });
     expect(await row("PyPI")).toEqual({ ecosystem: "PyPI", imported: 1, skipped: 0, live_stored: 1, live_skipped: 1, live_counted_at: NOW.toISOString() });
+  });
+
+  it("live_skipped holds the withdrawn ids the backfill left out (TCS-91 Pub: 14 ids, 2 withdrawn, 0 MAL-)", async () => {
+    await config(["Pub"]);
+    await backfillRow("Pub", 12, 2);
+    for (let i = 0; i < 12; i += 1) await put(doc("Pub", `tcs111-pub-${i}`, `GHSA-tcs1-11pb-${String(i).padStart(4, "0")}`));
+    const ids = Array.from({ length: 14 }, (_, i) => `GHSA-tcs1-11pb-${String(i).padStart(4, "0")}`);
+    const { fetchFn } = csvFake(rows("Pub", ids));
+    await runOsvCoverageCount(env, NOW, fetchFn);
+    expect(await row("Pub")).toMatchObject({ live_stored: 12, live_skipped: 2 });
+  });
+
+  it("liveSkipped: the MAL- ids now plus the backfill skipped ids that are not MAL-, floor 0", () => {
+    expect(liveSkipped(0, 2)).toBe(2);
+    expect(liveSkipped(3, 223)).toBe(223);
+    // More MAL- ids now than the backfill skipped in all: the withdrawn part is 0, never negative.
+    expect(liveSkipped(5, 2)).toBe(5);
+    expect(liveSkipped(0, 0)).toBe(0);
   });
 
   it("an enabled ecosystem with no backfill row gets no row and no fetch", async () => {

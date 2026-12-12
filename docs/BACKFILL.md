@@ -88,7 +88,8 @@ the release docs of one request.
 - `GET /v1/status`: `coverage[]` has one item per OSV ecosystem with `complete`, `imported` and
   `skipped` (the withdrawn and MAL- ids the run left out; `null` on a runtime row), and the
   daily live count (TCS-111): `live_stored` (distinct OSV ids stored now, backfill plus the
-  incremental cron), `live_skipped` (the `MAL-` ids in OSV's current CSV) and `live_counted_at`.
+  incremental cron), `live_skipped` (the `MAL-` ids in OSV's current CSV, plus
+  the withdrawn part of `skipped`: `skipped` less the `MAL-` ids now, floor 0) and `live_counted_at`.
   The daily cron `41 4 * * *` (`src/cron/osv-coverage-count.ts`) writes them to the `backfill`
   row of each enabled ecosystem that has one, and overwrites them on every run.
 - `/status`: the Coverage table.
@@ -106,7 +107,7 @@ Set the repo variable `COVERAGE_CHECK_ENABLED=1`. The `launch-check` workflow th
 `live_skipped` count, and prints the backfill `imported` figure beside them. It needs `COV_MIN_PCT`
 percent (default 90); an ecosystem with fewer than `COV_SMALL_IDS` OSV ids (default 50) needs every
 non-skipped id. An ecosystem with no live count yet FAILs by name. A withdrawn id that the backfill
-left out counts as missing until an ingest stores it.
+left out is in `live_skipped`, so it does not count as missing.
 
 ## Add an ecosystem
 

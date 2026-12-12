@@ -1,8 +1,13 @@
 // The daily OSV coverage count (TCS-111). For each enabled OSV ecosystem that
 // has a backfill row it writes two live figures to that row:
 //   live_stored   distinct OSV ids stored now (backfill plus the incremental cron)
-//   live_skipped  ids in OSV's current modified_id.csv that the ingest skips by
-//                 id prefix (osv config skip_id_prefixes)
+//   live_skipped  the ids the ingest leaves out on purpose: the withdrawn and
+//                 MAL- ids (ticket TCS-111). It is the prefix ids (osv config
+//                 skip_id_prefixes, MAL-) in OSV's current modified_id.csv, plus
+//                 the withdrawn part of the backfill `skipped` count (see
+//                 liveSkipped). The backfill left the withdrawn ids out
+//                 (scripts/backfill/osv-import.mjs) and the incremental cron reads
+//                 an id again only when OSV modifies it, so they are not stored.
 // plus live_counted_at. /v1/status shows them and scripts/launch-check.sh
 // cov-count compares them with OSV's id list. A count is written only when both
 // the CSV read and the stored count succeed; a failed ecosystem keeps its old
@@ -11,7 +16,18 @@ import type { Env } from "../env";
 import { OSV_CONFIG_SQL, readConfig } from "../ingest/osv";
 import { countCsvIds } from "../ingest/osv-client";
 
-export const BACKFILL_ECOSYSTEMS_SQL = "SELECT ecosystem FROM backfill";
+export const BACKFILL_ECOSYSTEMS_SQL = "SELECT ecosystem, skipped FROM backfill";
+
+// The withdrawn part of the backfill `skipped` count is that count less its
+// prefix (MAL-) part. The backfill did not store the split, so the prefix part
+// is taken as the prefix ids in OSV's CSV now. New MAL- reports since the
+// backfill make that figure larger, so the withdrawn part comes out the same or
+// smaller than the real one (floor 0): it does not hide a real gap. One known
+// excess: a withdrawn id that the cron stored after OSV modified it counts here
+// and in live_stored. No per-id OSV API call is needed.
+export function liveSkipped(prefixIds: number, backfillSkipped: number): number {
+  return prefixIds + Math.max(0, backfillSkipped - prefixIds);
+}
 // One OSV id counts once per ecosystem: a release doc key (`DSA-1#Debian:12/openssl`)
 // and a second-package key (`GHSA-x#PyPI/foo`) count as their bare id. CROSS JOIN
 // keeps the join order: idx_advisories_ecosystem_cursor for the ecosystem, then
@@ -30,7 +46,8 @@ export async function runOsvCoverageCount(env: Env, now: Date, fetchFn: typeof f
   const [cfgRes, backfillRes] = await db.batch([db.prepare(OSV_CONFIG_SQL), db.prepare(BACKFILL_ECOSYSTEMS_SQL)]);
   const cfgRow = cfgRes.results[0] as { config_json: string } | undefined;
   const cfg = readConfig(cfgRow ? (JSON.parse(cfgRow.config_json) as Record<string, unknown>) : {});
-  const have = new Set((backfillRes.results as { ecosystem: string }[]).map((r) => r.ecosystem));
+  const backfillSkipped = new Map((backfillRes.results as { ecosystem: string; skipped: number | null }[]).map((r) => [r.ecosystem, r.skipped ?? 0]));
+  const have = new Set(backfillSkipped.keys());
   const target = cfg.ecosystems.filter((e) => have.has(e));
   if (target.length === 0) {
     console.log(JSON.stringify({ lane: "osv-coverage", read: [], wrote: 0 }));
@@ -47,7 +64,7 @@ export async function runOsvCoverageCount(env: Env, now: Date, fetchFn: typeof f
       const csv = await countCsvIds(fetchFn, cfg.csv_base, eco, cfg.skip_id_prefixes);
       const row = await db.prepare(LIVE_STORED_SQL).bind(eco).first<{ n: number }>();
       if (!row || typeof row.n !== "number") throw new Error("stored count returned no row");
-      updates.push(db.prepare(LIVE_UPDATE_SQL).bind(row.n, csv.skipped, at, eco));
+      updates.push(db.prepare(LIVE_UPDATE_SQL).bind(row.n, liveSkipped(csv.skipped, backfillSkipped.get(eco) ?? 0), at, eco));
     } catch (err) {
       failed.push(eco);
       console.error(JSON.stringify({ lane: "osv-coverage", ecosystem: eco, err: errText(err) }));

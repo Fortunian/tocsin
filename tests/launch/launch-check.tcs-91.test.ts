@@ -93,21 +93,18 @@ const launch = (env: Record<string, string> = {}, base = w.url) =>
 const covLines = (out: string) => out.split("\n").filter((l) => /cov-count/.test(l));
 
 describe("launch-check.sh cov-count without the skipped ids (TCS-91)", () => {
-  // TCS-111 changed this premise: cov-count reads the live count of the daily
-  // job, whose skipped figure is the skip_id_prefixes ids (MAL-) in the current
-  // CSV. A withdrawn id that the backfill left out and no ingest has stored now
-  // counts as missing (plan ASSUMPTIONS: telling withdrawn ids apart takes one
-  // OSV API call per CSV id). The backfill figures still show 12 imported, 2 skipped.
-  it("Pub after a real backfill and the daily count: 12 stored of 14, the 2 withdrawn ids not stored FAIL under the all rule", async () => {
+  // TCS-111: cov-count reads the live count of the daily job, so the case runs it after the backfill.
+  it("Pub 12 of 12: a correct import of 14 OSV ids with 2 withdrawn passes cov-count", async () => {
     // The command line of .github/workflows/backfill.yml.
     const b = await run("node", ["scripts/backfill/run.mjs", "--ecosystem", "Pub", "--batch", "500"], { TOCSIN_URL: w.url, IMPORT_TOKEN: TOKEN, OSV_BASE: osvBase });
     expect(b.code, b.out).toBe(0);
     await (await w.mf.getWorker()).scheduled({ cron: "41 4 * * *", scheduledTime: new Date() });
-    const s = (await (await fetch(`${w.url}/v1/status`)).json()) as { coverage: { ecosystem: string; imported: number; skipped: number }[] };
-    expect(s.coverage.find((c) => c.ecosystem === "Pub")).toMatchObject({ imported: 12, skipped: 2 });
+    const s = (await (await fetch(`${w.url}/v1/status`)).json()) as { coverage: { ecosystem: string; imported: number; skipped: number; live_stored: number; live_skipped: number }[] };
+    // The 2 withdrawn ids are in live_skipped (ticket: "a live skipped count (withdrawn, MAL-)").
+    expect(s.coverage.find((c) => c.ecosystem === "Pub")).toMatchObject({ imported: 12, skipped: 2, live_stored: 12, live_skipped: 2 });
     const r = await launch();
-    expect(covLines(r.out), r.out).toContain("cov-count: Pub 12 of 14 (14 OSV ids, 0 skipped, needs all; backfill imported 12)");
-    expect(r.out).toMatch(/FAIL cov-count: .*Pub 12 of 14 \(backfill 12\)/);
+    expect(covLines(r.out), r.out).toContain("cov-count: Pub 12 of 12 (14 OSV ids, 2 skipped, needs all; backfill imported 12)");
+    expect(covLines(r.out), r.out).toContain("ok cov-count");
     expect(w.unknownUrls).toEqual([]);
   });
 

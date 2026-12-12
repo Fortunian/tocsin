@@ -14,8 +14,8 @@
 #   cov-django   POST /v1/check PyPI django 3.2.0 lists at least COV_DJANGO_MIN affected items
 #   cov-count    for each OSV ecosystem in /v1/status coverage, the OSV ids Tocsin stores now
 #                (`live_stored`, the daily count of TCS-111) are at least COV_MIN_PCT percent of
-#                the ids in OSV's <eco>/modified_id.csv less the ids the ingest skips by prefix
-#                (`live_skipped`, MAL- today). An ecosystem with fewer than COV_SMALL_IDS OSV ids
+#                the ids in OSV's <eco>/modified_id.csv less the ids the ingest leaves out on
+#                purpose (`live_skipped`: the MAL- ids and the withdrawn ids the backfill left out). An ecosystem with fewer than COV_SMALL_IDS OSV ids
 #                needs every non-skipped id. An ecosystem with no live count FAILs by name.
 #                It prints `cov-count: <eco> <have> of <want> (<n> OSV ids, <s> skipped, needs <all|N%>;
 #                backfill imported <imported>)`.
@@ -230,8 +230,8 @@ if [[ "$COVERAGE_CHECK" == "1" ]]; then
 
   # cov-count: the live stored OSV ids per ecosystem (backfill plus the
   # incremental cron, counted daily, TCS-111) against OSV's own id list, less
-  # the ids the ingest skips on purpose by prefix (`live_skipped`, MAL-). The
-  # MAL- ids are in the CSV and in `live_skipped`, so they are not filtered here.
+  # the ids the ingest leaves out on purpose (`live_skipped`: MAL- and withdrawn).
+  # Those ids are in the CSV and in `live_skipped`, so they are not filtered here.
   # The backfill run counter `imported` is printed, never used. A missing live
   # count (an older worker, or no count yet) is not 0: the ecosystem FAILs.
   if ! get "/v1/status"; then
