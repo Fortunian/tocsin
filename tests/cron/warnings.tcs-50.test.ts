@@ -67,7 +67,8 @@ describe("runIngesters writes warnings to last_warning", () => {
     expect(r.last_warning).toBe("fixture: warn two");
   });
 
-  it("case 3: a later run with no warnings keeps last_warning and moves last_ok_at", async () => {
+  // TCS-113 changed this premise: a run with no warning clears last_warning.
+  it("case 3: a later run with no warnings clears last_warning and moves last_ok_at", async () => {
     const id = uniq("keep");
     await onlyStub(id);
     await runIngesters(env, stub(id, result([], ["fixture: warn three"])), () => NOW);
@@ -75,7 +76,7 @@ describe("runIngesters writes warnings to last_warning", () => {
     await runIngesters(env, stub(id, result([])), () => LATER);
     const r = await row(id);
     expect(r.last_ok_at).toBe(LATER.toISOString());
-    expect(r.last_warning).toBe("fixture: warn three");
+    expect(r.last_warning).toBeNull();
   });
 
   it("case 4: errors and warnings -> failed, last_error and last_warning set, last_ok_at unchanged", async () => {

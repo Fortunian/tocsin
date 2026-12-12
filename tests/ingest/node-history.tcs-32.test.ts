@@ -126,11 +126,15 @@ describe("node-runtime history", () => {
       now: () => NOW,
       fetch: createRuntimeFake(routes({ [old.link]: post(1, "4.99.99") })).fetch,
     });
-    // TCS-69 round 2: the note of one post is a warning, never a run error.
+    // TCS-69 round 2: the note of one post is never a run error. TCS-113: a
+    // terminal post older than 365 days writes no warning; the ledger row
+    // carries the note and the summary names the post.
     expect(r.errors).toEqual([]);
-    expect((r.warnings ?? []).join("\n")).toMatch(/post incomplete, older than 365 days, not read again/);
+    expect((r.warnings ?? []).join("\n")).not.toMatch(/post incomplete/);
+    expect(r.summary).toContain("incomplete, not read again");
     expect(await nodeRows()).toBe(47);
     expect(await nodePostRow(old.link)).toMatchObject({ state: "failed", next_check_at: null });
+    expect((await nodePostRow(old.link))?.last_error).toMatch(/post incomplete, older than 365 days, not read again/);
     expect(await nodePostRow(POSTS[47].link)).toMatchObject({ state: "ok" });
   });
 
@@ -138,10 +142,13 @@ describe("node-runtime history", () => {
     const fake = createRuntimeFake({ ...routes(), [POSTS[2].link]: { status: 404 } });
     const ctx = { env, source: { id: "node-runtime", kind: "node-runtime", config: { max_posts: 100, backfill_days: 4000 }, coverage_since: null }, now: () => NOW, fetch: fake.fetch };
     const r = await nodeRuntime.run(ctx);
+    // TCS-113: the old post writes no warning; its ledger row carries the 404.
     expect(r.errors).toEqual([]);
-    expect((r.warnings ?? []).join("\n")).toContain("HTTP 404");
+    expect((r.warnings ?? []).join("\n")).not.toContain("HTTP 404");
+    expect(r.summary).toContain(": not read");
     expect(await nodeRows()).toBe(47);
     expect(await nodePostRow(POSTS[2].link)).toMatchObject({ state: "failed", next_check_at: null });
+    expect((await nodePostRow(POSTS[2].link))?.last_error).toContain("HTTP 404");
     expect(await nodePostRow(POSTS[47].link)).toMatchObject({ state: "ok" });
 
     // TCS-69: the newest post has no row (where the cursor was at post 46): a recent 404 throws and writes no row.
