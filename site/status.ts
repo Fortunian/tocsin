@@ -21,6 +21,10 @@ export interface CoverageRow {
   complete: boolean;
   imported: number | null;
   skipped: number | null;
+  // The daily OSV coverage count (TCS-111): null for a runtime and before the first count.
+  live_stored: number | null;
+  live_skipped: number | null;
+  live_counted_at: string | null;
 }
 
 export interface StatusData {
