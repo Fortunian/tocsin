@@ -134,7 +134,8 @@ describe("runIngesters status write (TCS-110)", () => {
     const t1 = new Date("2026-12-11T22:10:00.000Z");
     const out = await runIngesters(spy.env, { kev }, () => t1);
     expect(out.find((o) => o.source === "kev")?.status).toBe("failed");
-    expect(spy.batchSizes).toEqual([3, 3]);
+    // 2 attempts in the first run, 2 in the end-of-tick rerun (TCS-117).
+    expect(spy.batchSizes).toEqual([3, 3, 3, 3]);
     const failed = await status("kev");
     expect(failed.last_error).toContain("D1 DB is overloaded");
     expect(failed.last_run_at).toBe(t1.toISOString());
