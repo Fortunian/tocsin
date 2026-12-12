@@ -90,3 +90,52 @@ export async function getVuln(fetchFn: typeof fetch, apiBase: string, id: string
   if (!res.ok) throw new OsvHttpError(res.status, url);
   return res.json();
 }
+
+// Reads the whole <base>/<ecosystem>/modified_id.csv (TCS-111) with the line
+// rules of listModifiedSince and counts its ids: `total` lines, and `skipped`
+// ids that start with one of skipPrefixes. It keeps two counters, never the
+// ids, so it needs no row cap (npm lists more than 200,000 ids).
+export async function countCsvIds(
+  fetchFn: typeof fetch,
+  base: string,
+  ecosystem: string,
+  skipPrefixes: string[],
+): Promise<{ total: number; skipped: number }> {
+  const url = `${base}/${encodeURIComponent(ecosystem)}/modified_id.csv`;
+  const res = await fetchFn(url);
+  if (!res.ok) throw new OsvHttpError(res.status, url);
+  if (!res.body) throw new OsvFormatError(`OSV empty body for ${url}`);
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let total = 0;
+  let skipped = 0;
+  let buffer = "";
+  const takeLine = (raw: string): void => {
+    const line = raw.replace(/\r$/, "");
+    if (line === "") return;
+    const comma = line.indexOf(",");
+    if (comma <= 0 || comma === line.length - 1) throw new OsvFormatError(`OSV malformed line in ${url}: ${line.slice(0, 120)}`);
+    const id = line.slice(comma + 1);
+    total += 1;
+    if (skipPrefixes.some((p) => id.startsWith(p))) skipped += 1;
+  };
+
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        if (buffer !== "") takeLine(buffer);
+        break;
+      }
+      buffer += chunk.value;
+      let nl: number;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        takeLine(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return { total, skipped };
+}
