@@ -34,16 +34,29 @@ export const POST_SQL = {
   unread:
     "SELECT 1 AS r FROM node_runtime_posts WHERE state IN ('failed', 'empty', 'ok') AND published >= ? " +
     "AND (state = 'failed' OR (state = 'empty' AND last_error IS NOT NULL) OR (state = 'ok' AND unemitted > 0)) LIMIT 1",
-  // idx_node_runtime_posts_state_next (state IN): a recent pre-announcement
-  // (published within retry_incomplete_days of now, bind 1) that is pending, or
-  // that was abandoned, holds node coverage back (TCS-109). The marker
-  // ": pre-announcement with no release after " is in the failed note (after N
-  // days) and in the legacy empty note of the old read cap (after N reads).
-  // Bind 2 is the code fallback of retry_incomplete_days.
-  preAnnouncementHold:
-    "SELECT 1 AS held FROM node_runtime_posts WHERE state IN ('pending', 'failed', 'empty') " +
-    "AND published >= strftime('%Y-%m-%dT%H:%M:%SZ', ?, '-' || COALESCE((SELECT CAST(json_extract(config_json, '$.retry_incomplete_days') AS INTEGER) FROM sources WHERE id = 'node-runtime'), ?) || ' days') " +
-    "AND (state = 'pending' OR last_error LIKE '%: pre-announcement with no release after %') LIMIT 1",
+  // Node release state for coverage (TCS-113), one row. Bind 1 = now (ISO),
+  // binds 2 and 3 = code fallbacks of pre_announcement_max_days and
+  // abandoned_hold_days (read from sources.config_json of row node-runtime by
+  // primary key, once per statement). Columns:
+  // - pending: JSON {url, published} of the newest pending pre-announcement
+  //   younger than max_days (a release that is coming, not a gap), or NULL.
+  // - held: 1 when a pre-announcement holds node coverage back, else NULL: a
+  //   pending row older than max_days (not read again yet), or an abandoned row
+  //   (the ": pre-announcement with no release after " marker of the failed
+  //   note, after N days, and of the legacy empty note, after N reads),
+  //   published within max_days + hold_days of now (TCS-109).
+  // Both subselects use idx_node_runtime_posts_state_next (state = / state IN).
+  nodeRelease:
+    "WITH cfg AS (SELECT " +
+    "COALESCE((SELECT CAST(json_extract(config_json, '$.pre_announcement_max_days') AS INTEGER) FROM sources WHERE id = 'node-runtime'), ?2) AS max_days, " +
+    "COALESCE((SELECT CAST(json_extract(config_json, '$.abandoned_hold_days') AS INTEGER) FROM sources WHERE id = 'node-runtime'), ?3) AS hold_days), " +
+    "b AS (SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, '-' || max_days || ' days') AS young, " +
+    "strftime('%Y-%m-%dT%H:%M:%SZ', ?1, '-' || (max_days + hold_days) || ' days') AS oldest FROM cfg) " +
+    "SELECT " +
+    "(SELECT json_object('url', p.url, 'published', p.published) FROM node_runtime_posts p, b " +
+    "WHERE p.state = 'pending' AND p.published >= b.young ORDER BY p.published DESC LIMIT 1) AS pending, " +
+    "(SELECT 1 FROM node_runtime_posts p, b WHERE p.state IN ('pending', 'failed', 'empty') AND p.published >= b.oldest " +
+    "AND ((p.state = 'pending' AND p.published < b.young) OR (p.state <> 'pending' AND p.last_error LIKE '%: pre-announcement with no release after %')) LIMIT 1) AS held",
   write:
     "INSERT INTO node_runtime_posts (url, published, state, attempts, last_error, parser_rev, next_check_at, updated_at, title, unemitted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
     "ON CONFLICT(url) DO UPDATE SET published = excluded.published, state = excluded.state, attempts = excluded.attempts, last_error = excluded.last_error, " +

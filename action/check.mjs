@@ -36,7 +36,9 @@ const DEFAULT_BOT = "github-actions[bot]";
  * @typedef {{ ecosystem?: string; name?: string; version?: string }} Dependency
  * @typedef {{ dependency?: Dependency; advisory_id?: string; severity?: { label?: string }; exploited?: boolean; fixed_in?: string | null; action?: string; url?: string }} Affected
  * @typedef {{ dependency?: Dependency; file?: string; raw?: string; reason?: string; advisory_ids?: string[] }} Skipped
- * @typedef {{ checked: number; affected: Affected[]; skipped: Skipped[]; feed_cursor: number }} CheckResult
+ * @typedef {{ post?: string; url?: string; published?: string }} PendingRelease
+ * @typedef {{ ecosystem?: string; since?: string | null; complete?: boolean; pending_release?: PendingRelease }} Coverage
+ * @typedef {{ checked: number; affected: Affected[]; skipped: Skipped[]; feed_cursor: number; coverage?: Coverage[] }} CheckResult
  * @typedef {{ baseUrl: string; apiKey: string; minSeverity: string; failOn: string; failOnError: boolean; comment: boolean; dir: string; token: string; maxBodyBytes: number; report: boolean }} Inputs
  */
 
@@ -564,6 +566,20 @@ function annotateSkips(io, data) {
   if (rest > 0) annotate(io, "warning", `${rest} more not checked, so not proved clean; the job summary lists them`);
 }
 
+/**
+ * One Note line per coverage entry with a pending_release (TCS-113): a release
+ * that is pre-announced and not out yet. It never changes the exit code.
+ * @param {Io} io @param {CheckResult} data
+ */
+function notePendingReleases(io, data) {
+  if (!Array.isArray(data.coverage)) return;
+  for (const c of data.coverage) {
+    const p = c?.pending_release;
+    if (typeof c?.ecosystem !== "string" || typeof p?.post !== "string" || typeof p.published !== "string") continue;
+    io.out(`Note: ${c.ecosystem} security release pre-announced (${p.post}, ${p.published.slice(0, 10)}). Tocsin reads it on release day; this is not a coverage gap.`);
+  }
+}
+
 /** @param {Io} io @param {Inputs} inputs @param {CheckResult} data */
 async function finish(io, inputs, data) {
   const shown = data.affected.filter((a) => atOrAbove(a, inputs.minSeverity));
@@ -579,6 +595,7 @@ async function finish(io, inputs, data) {
     }
   }
   if (shown.length > 0) io.out(`${shown.length} of ${data.checked} dependencies affected.`);
+  notePendingReleases(io, data);
   await postReport(io, inputs, shown.length);
   return failing(shown, inputs.failOn) ? 1 : 0;
 }
