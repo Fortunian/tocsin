@@ -160,7 +160,8 @@ describe("migration 0020 (migration)", () => {
 });
 
 describe("the recorded 2019 no-updates post (no updates)", () => {
-  it("no updates: the post becomes empty with one warning and no error, and the next 2 runs never read it", async () => {
+  // TCS-113: the post is older than 365 days, so it writes no warning; the ledger counts it.
+  it("no updates: the post becomes empty with no warning and no error, and the next 2 runs never read it", async () => {
     expect(postReads([NO_UPDATES])).toHaveLength(1);
     await readAllBut(NO_UPDATES);
     const fake = createRuntimeFake(routes());
@@ -170,7 +171,7 @@ describe("the recorded 2019 no-updates post (no updates)", () => {
     const row = await sourceRow();
     expect(row?.last_error).toBeNull();
     expect(row?.last_ok_at).toBe(iso(NOW));
-    expect(row?.last_warning).toBe("september-2019-openssl-no-updates: no CVE headings, older than 365 days, not read again");
+    expect(row?.last_warning).toBeNull();
 
     for (const at of [NOW + 61 * MIN, NOW + 8 * DAY]) {
       const o = await viaRegistry(fake.fetch, at);
@@ -209,14 +210,16 @@ describe("pre-announcement (pre-announcement)", () => {
 
   // TCS-109: the weekly recheck of an old pre-announcement is gone. A
   // pre-announcement older than pre_announcement_max_days (30) is failed_terminal.
-  it("pre-announcement old: a pre-announcement older than 30 days is failed_terminal with one warning on its first read and is not read at +10080 min", async () => {
+  // TCS-113: this post is also older than 365 days, so it writes no warning
+  // (tests/ingest/node-runtime.tcs-113.test.ts pins the warning of a 31-day-old one).
+  it("pre-announcement old: a pre-announcement older than 30 days is failed_terminal (no warning, older than 365 days) on its first read and is not read at +10080 min", async () => {
     const old = POSTS[3].link;
     await readAllBut(old);
     const fake = createRuntimeFake(routes({ [old]: preHtml }));
     const r = await nodeRuntime.run(ctxAt(fake.fetch, NOW));
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toHaveLength(1);
-    expect(r.warnings?.[0]).toMatch(/: pre-announcement with no release after 30 days, not read again$/);
+    expect(r.warnings).toBeUndefined();
+    expect(r.summary).toMatch(/: pre-announcement, older than 30 days, not read again/);
     expect(await nodePostRow(old)).toMatchObject({ state: "failed", next_check_at: null });
     await nodeRuntime.run(ctxAt(fake.fetch, NOW + 10080 * MIN));
     expect(fake.count(old)).toBe(1);
@@ -492,8 +495,9 @@ describe("coverage (coverage)", () => {
 describe("the empty classifier (negative list)", () => {
   // Each case: a post (recorded or synthetic) at a feed URL and date, and the state it must get.
   const cases: { name: string; link: string; published: string; html: string; state: string; error: boolean; warning: boolean }[] = [
-    { name: "recorded 2019 no-updates post", link: NO_UPDATES, published: pubOf(NO_UPDATES), html: noUpdatesHtml, state: "empty", error: false, warning: true },
-    { name: "no heading, 366 days old (edge)", link: `${BASE}tcs-69-366`, published: iso(NOW - 366 * DAY), html: NO_HEADINGS, state: "empty", error: false, warning: true },
+    // TCS-113: a terminal post older than 365 days writes no warning.
+    { name: "recorded 2019 no-updates post", link: NO_UPDATES, published: pubOf(NO_UPDATES), html: noUpdatesHtml, state: "empty", error: false, warning: false },
+    { name: "no heading, 366 days old (edge)", link: `${BASE}tcs-69-366`, published: iso(NOW - 366 * DAY), html: NO_HEADINGS, state: "empty", error: false, warning: false },
     { name: "recorded 2026-10-14 pre-announcement", link: `${BASE}tcs-69-pre`, published: iso(NOW - 9 * DAY), html: preHtml, state: "pending", error: false, warning: false },
     { name: "unrated CVE heading", link: `${BASE}tcs-69-unrated`, published: iso(NOW - 400 * DAY), html: "<main><h2>Thing (CVE-2026-1234)</h2><p>x</p></main>", state: "ok", error: false, warning: true },
     {

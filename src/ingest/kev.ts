@@ -45,7 +45,11 @@ const CHUNK = 90;
 
 export const KEV_SQL = {
   // idx_advisories_cve_primary. `exploited = 0` is the watermark: a flagged row is never read again.
-  match: (n: number) => `SELECT id, cve_primary, doc_json FROM advisories WHERE cve_primary IN (${Array(n).fill("?").join(", ")}) AND exploited = 0 ORDER BY cve_primary, id`,
+  // The `+` takes exploited out of index choice: without sqlite_stat1 the
+  // planner otherwise picks idx_advisories_exploited_cursor and scans every
+  // unflagged row. No ORDER BY: that index orders ties by rowid, not id, so an
+  // ORDER BY needs a temp B-tree; run() sorts the rows by (cve_primary, id).
+  match: (n: number) => `SELECT id, cve_primary, doc_json FROM advisories WHERE cve_primary IN (${Array(n).fill("?").join(", ")}) AND +exploited = 0`,
   update: `UPDATE advisories SET exploited = 1, exploited_at = ?, doc_json = ?, cursor = ${UPSERT_SQL.nextCursor} WHERE id = ? AND exploited = 0`,
   // The first sweep watermark. One seek on idx_advisories_cursor.
   maxCursor: "SELECT MAX(cursor) AS m FROM advisories",
@@ -53,7 +57,8 @@ export const KEV_SQL = {
   // sweep_window rows. Range on idx_advisories_exploited_cursor (exploited, cursor).
   sweep: "SELECT id, cve_primary, cursor FROM advisories WHERE exploited = 0 AND cursor > ? AND cve_primary IS NOT NULL ORDER BY cursor LIMIT ?",
   // The docs of the swept rows whose CVE is in the catalog. Primary key.
-  byIds: (n: number) => `SELECT id, cve_primary, doc_json FROM advisories WHERE id IN (${Array(n).fill("?").join(", ")}) AND exploited = 0`,
+  // The `+` keeps idx_advisories_exploited_cursor out of index choice, as in match.
+  byIds: (n: number) => `SELECT id, cve_primary, doc_json FROM advisories WHERE id IN (${Array(n).fill("?").join(", ")}) AND +exploited = 0`,
 } as const;
 
 export class KevHttpError extends Error {
@@ -120,6 +125,13 @@ async function getJson(kv: KVNamespace, key: string): Promise<unknown> {
 }
 
 type MatchRow = { id: string; cve_primary: string; doc_json: string };
+
+// Code-unit compare: for the ASCII CVE and advisory ids, the same order as
+// SQLite's default BINARY collation.
+function byCveThenId(a: MatchRow, b: MatchRow): number {
+  if (a.cve_primary !== b.cve_primary) return a.cve_primary < b.cve_primary ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
 
 async function run(ctx: IngestContext): Promise<RunResult> {
   const raw = ctx.source.config;
@@ -219,6 +231,8 @@ async function run(ctx: IngestContext): Promise<RunResult> {
     for (let i = 0; i < todo.length; i += CHUNK) {
       const chunk = todo.slice(i, i + CHUNK);
       const { results } = await withD1Retry(() => db.prepare(KEV_SQL.match(chunk.length)).bind(...chunk).all<MatchRow>(), retry);
+      // The order of the old ORDER BY cve_primary, id: the cap defers the same rows.
+      results.sort(byCveThenId);
       await flag(results);
       for (const cve of chunk) if (!notDone.has(cve)) done.add(cve);
     }

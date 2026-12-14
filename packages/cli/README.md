@@ -86,7 +86,7 @@ stderr line names the limit.
 | 0 | clean | every tool connected or already connected | ok |
 | 1 | one or more dependencies affected | a file could not be read, parsed or written | |
 | 2 | usage error, or no lockfile and no runtime | usage error | usage error, or `--upload` with no key or no lockfile |
-| 3 | the API call failed, or nothing is affected but a checked ecosystem has partial coverage (neither is a clean result) | | the API call failed (`latest`, `watch --upload`) |
+| 3 | the API call failed, or nothing is affected but a checked ecosystem has partial coverage (neither is a clean result). A pre-announced release (`pending_release` in coverage) is not partial: `check` prints a `Note:` line and keeps 0 or 1 | | the API call failed (`latest`, `watch --upload`) |
 
 `watch` keeps polling after an API error. It prints one line on stderr per error.
 
