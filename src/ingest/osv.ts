@@ -6,6 +6,7 @@ import { osvAction } from "./osv-action";
 import { getVuln, listModifiedSince, type ModifiedRow } from "./osv-client";
 import type { AdvisoryInput, IngestContext, Ingester, RunResult } from "./types";
 import { InvalidAdvisoryError, upsertAdvisory } from "./upsert";
+import { refetchPass, storedOsvKeys, withdrawnDoc } from "./osv-withdrawn";
 import type { AffectedRange, SeverityLabel } from "../schema/advisory";
 
 export const CURSOR_KEY = "cursor:osv";
@@ -24,6 +25,9 @@ const DEFAULTS = {
   max_csv_rows: 200000,
   csv_base: "https://osv-vulnerabilities.storage.googleapis.com",
   api_base: "https://api.osv.dev",
+  // OSV ids to re-read once (TCS-116), e.g. a record OSV withdrew after the
+  // cursor passed it. Row: sources.config_json.refetch_ids of id "osv" (migration 0035).
+  refetch_ids: [] as string[],
 };
 type OsvConfig = typeof DEFAULTS;
 
@@ -55,8 +59,9 @@ export interface OsvVuln {
 }
 
 // One doc per enabled package of the record; `doc` is docs[0].doc.
+// `withdrawn` is set when OSV withdrew the record (its docs match no version).
 export type NormalizeResult =
-  | { ok: true; doc: AdvisoryInput; docs: { source_id: string; doc: AdvisoryInput }[] }
+  | { ok: true; doc: AdvisoryInput; docs: { source_id: string; doc: AdvisoryInput }[]; withdrawn?: true }
   | { ok: false; reason: string };
 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z$/;
@@ -263,6 +268,9 @@ export function normalizeOsv(v: OsvVuln, ecosystems: string[]): NormalizeResult 
   const modified_at = schemaTimestamp(v.modified);
   const published_at = schemaTimestamp(typeof v.published === "string" ? v.published : v.modified);
   if (!modified_at || !published_at) return { ok: false, reason: "unparseable published/modified timestamp" };
+  // TCS-116: only the `withdrawn` field decides, never the summary text.
+  const withdrawn_at = typeof v.withdrawn === "string" && v.withdrawn !== "" ? schemaTimestamp(v.withdrawn) ?? null : undefined;
+  if (withdrawn_at === null) return { ok: false, reason: "unparseable withdrawn timestamp" };
 
   const ids = [v.id, ...(Array.isArray(v.aliases) ? v.aliases : [])].filter((x): x is string => typeof x === "string");
   const cve_ids = [...new Set(ids.filter((x) => CVE.test(x)))].sort();
@@ -298,8 +306,9 @@ export function normalizeOsv(v: OsvVuln, ecosystems: string[]): NormalizeResult 
       references: [...new Set([osvUrl, ...refs])],
       sources: [{ source: "osv", source_id, url: osvUrl }],
     };
-    return { source_id, doc };
+    return { source_id, doc: withdrawn_at === undefined ? doc : withdrawnDoc(doc, withdrawn_at) };
   });
+  if (withdrawn_at !== undefined) return { ok: true, doc: docs[0].doc, docs, withdrawn: true };
   return { ok: true, doc: docs[0].doc, docs };
 }
 
@@ -355,7 +364,7 @@ export function readConfig(raw: Record<string, unknown>): OsvConfig {
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error(`osv config: ${k} must be a positive integer`);
     cfg[k] = v;
   };
-  const strList = (k: "ecosystems" | "skip_id_prefixes", allowEmpty: boolean) => {
+  const strList = (k: "ecosystems" | "skip_id_prefixes" | "refetch_ids", allowEmpty: boolean) => {
     if (raw[k] === undefined) return;
     const v = raw[k];
     if (!Array.isArray(v) || (!allowEmpty && v.length === 0) || !v.every((x) => typeof x === "string" && x !== "")) {
@@ -375,6 +384,7 @@ export function readConfig(raw: Record<string, unknown>): OsvConfig {
   posInt("max_csv_rows");
   strList("ecosystems", false);
   strList("skip_id_prefixes", true);
+  strList("refetch_ids", true);
   url("csv_base");
   url("api_base");
   return cfg;
@@ -404,40 +414,61 @@ async function run(ctx: IngestContext): Promise<RunResult> {
   });
 
   const result: RunResult = { fetched: 0, upserted: 0, unchanged: 0, errors: [] };
+  const write = (fetched: { rowId: string; vuln: unknown }[]) => writeRecords(ctx.env.DB, cfg.ecosystems, fetched, result);
+  // TCS-116: the listed ids are re-read once, before the CSV pages.
+  await refetchPass(ctx, cfg, result, write);
   for (const page of paginate(sorted, cfg.page_size).slice(0, cfg.max_pages)) {
-    const fetched: { rowId: string; vulnId: string; norm: ReturnType<typeof normalizeOsv> }[] = [];
+    const fetched: { rowId: string; vuln: unknown }[] = [];
     for (const row of page) {
       // HTTP and D1 errors throw out of the run: this page's cursor is not written.
-      const vuln = (await getVuln(ctx.fetch, cfg.api_base, row.id)) as OsvVuln;
+      fetched.push({ rowId: row.id, vuln: await getVuln(ctx.fetch, cfg.api_base, row.id) });
       result.fetched += 1;
-      fetched.push({ rowId: row.id, vulnId: vuln.id, norm: normalizeOsv(vuln, cfg.ecosystems) });
     }
-    // One BARE_KEY_SQL read per page (TCS-85).
-    await keepStoredKeys(
-      ctx.env.DB,
-      fetched.flatMap(({ vulnId, norm }) => (norm.ok ? [{ id: vulnId, docs: norm.docs }] : [])),
-    );
-    for (const { rowId, norm } of fetched) {
-      if (!norm.ok) {
-        // A permanent data problem: record it and let the page complete.
-        result.errors.push(`${rowId}: ${norm.reason}`);
-        continue;
-      }
-      // One advisory per package; an invalid doc does not stop the others.
-      for (const d of norm.docs) {
-        try {
-          const outcome = await upsertAdvisory(ctx.env.DB, d.doc, { source: "osv", source_id: d.source_id });
-          if (outcome === "unchanged") result.unchanged += 1;
-          else result.upserted += 1;
-        } catch (err) {
-          if (!(err instanceof InvalidAdvisoryError)) throw err;
-          result.errors.push(`${d.source_id}: ${err.message}`);
-        }
-      }
-    }
+    await write(fetched);
     await kv.put(CURSOR_KEY, page[page.length - 1].modified);
   }
   return result;
+}
+
+// Normalizes and upserts one page of fetched records into `result`.
+async function writeRecords(
+  db: D1Database,
+  ecosystems: string[],
+  page: { rowId: string; vuln: unknown }[],
+  result: RunResult,
+): Promise<void> {
+  const fetched = page.map(({ rowId, vuln }) => ({ rowId, vulnId: (vuln as OsvVuln).id, norm: normalizeOsv(vuln as OsvVuln, ecosystems) }));
+  // One BARE_KEY_SQL read per page (TCS-85).
+  await keepStoredKeys(
+    db,
+    fetched.flatMap(({ vulnId, norm }) => (norm.ok ? [{ id: vulnId, docs: norm.docs }] : [])),
+  );
+  // TCS-116: a withdrawn doc only rewrites a stored row. One read, and only
+  // on a page that has a withdrawn record.
+  const withdrawnKeys = fetched.flatMap(({ norm }) => (norm.ok && norm.withdrawn ? norm.docs.map((d) => d.source_id) : []));
+  const stored = await storedOsvKeys(db, withdrawnKeys);
+  for (const { rowId, norm } of fetched) {
+    if (!norm.ok) {
+      // A permanent data problem: record it and let the page complete.
+      result.errors.push(`${rowId}: ${norm.reason}`);
+      continue;
+    }
+    // One advisory per package; an invalid doc does not stop the others.
+    for (const d of norm.docs) {
+      if (norm.withdrawn && !stored.has(d.source_id)) {
+        result.unchanged += 1;
+        continue;
+      }
+      try {
+        const outcome = await upsertAdvisory(db, d.doc, { source: "osv", source_id: d.source_id });
+        if (outcome === "unchanged") result.unchanged += 1;
+        else result.upserted += 1;
+      } catch (err) {
+        if (!(err instanceof InvalidAdvisoryError)) throw err;
+        result.errors.push(`${d.source_id}: ${err.message}`);
+      }
+    }
+  }
 }
 
 export const osv: Ingester = { id: "osv", run };
