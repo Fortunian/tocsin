@@ -1,7 +1,8 @@
 // `tocsin check`: send the lockfiles in cwd and the installed runtime versions
 // to POST /v1/check. Exit 1 when anything is affected, 0 when clean, 2 when
 // there is nothing to check, 3 when the check could not run or when a checked
-// ecosystem has partial coverage and nothing is affected.
+// ecosystem has partial coverage and nothing is affected. A pre-announced
+// release (coverage pending_release) is not a gap: one Note line, same exit code.
 import { Api, describeFailure, type ApiResult } from "./api.js";
 import type { Io } from "./io.js";
 import { LOCKFILE_NAMES, findLockfiles, isLockfileName } from "./lockfiles.js";
@@ -35,6 +36,8 @@ interface Coverage {
   ecosystem: string;
   since: string | null;
   complete: boolean;
+  // A security release pre-announced and not out yet (TCS-113). Absent from older servers.
+  pending_release?: { post: string; published: string; url?: string };
 }
 
 interface CheckResult {
@@ -95,6 +98,7 @@ function mergeCoverage(parts: CheckResult[]): Coverage[] | undefined {
       continue;
     }
     prev.complete = prev.complete && c.complete;
+    if (!prev.pending_release && c.pending_release) prev.pending_release = c.pending_release;
     if (c.since !== null && (prev.since === null || c.since < prev.since)) prev.since = c.since;
   }
   return [...out.values()].sort((a, b) => byEcosystem(a.ecosystem, b.ecosystem));
@@ -130,6 +134,17 @@ function coverageLine(coverage: Coverage[]): string {
   return `Coverage: ${parts.join(", ")}`;
 }
 
+// "Note: node security release pre-announced (december-2026-security-releases, 2026-12-02). ..."
+function pendingNotes(coverage: Coverage[]): string[] {
+  const out: string[] = [];
+  for (const c of coverage) {
+    const p = c.pending_release;
+    if (typeof p?.post !== "string" || typeof p.published !== "string") continue;
+    out.push(`Note: ${c.ecosystem} security release pre-announced (${p.post}, ${p.published.slice(0, 10)}). Tocsin reads it on release day; this is not a coverage gap.`);
+  }
+  return out;
+}
+
 const isPartial = (data: CheckResult) => (data.coverage ?? []).some((c) => !c.complete);
 
 function table(rows: string[][]): string[] {
@@ -140,11 +155,13 @@ function table(rows: string[][]): string[] {
 function print(io: Io, data: CheckResult): void {
   const skipped = data.skipped.length > 0 ? ` ${data.skipped.length} skipped (not checked).` : "";
   const coverage = data.coverage && data.coverage.length > 0 ? coverageLine(data.coverage) : undefined;
+  const notes = pendingNotes(data.coverage ?? []);
   if (data.affected.length === 0) {
     // Partial coverage is not a clean result: say what was not checked.
     if (isPartial(data)) io.out(`0 of ${data.checked} dependencies affected. Coverage is partial, so this is not a clean result.${skipped}`);
     else io.out(`No known advisory affects the ${data.checked} checked dependencies.${skipped}`);
     if (coverage) io.out(coverage);
+    for (const n of notes) io.out(n);
     return;
   }
   const rows = [["SEVERITY", "PACKAGE@VERSION", "ADVISORY", "FIXED IN", "ACTION"]];
@@ -156,6 +173,7 @@ function print(io: Io, data: CheckResult): void {
   io.out("");
   io.out(`${data.affected.length} of ${data.checked} dependencies affected.${skipped}`);
   if (coverage) io.out(coverage);
+  for (const n of notes) io.out(n);
 }
 
 /** The check itself: the exit code, and the merged result when the API answered. Errors go to io.err. */

@@ -40,8 +40,15 @@ export const NODE_DEFAULTS = {
   pending_recheck_minutes: 60,
   // Days after its publish date that a pre-announcement is still read. An older
   // pre-announcement is failed with no next check (failed_terminal), with one warning.
+  // A pending pre-announcement younger than this is a pending release, not a
+  // coverage gap (src/check/coverage.ts, TCS-113).
   // Seeded in the node-runtime row by migrations/0034_node_preannounce_repair.sql.
   pre_announcement_max_days: 30,
+  // Days after pre_announcement_max_days that an abandoned pre-announcement
+  // still holds node coverage. Read from sources.config_json of row
+  // node-runtime (POST_SQL.nodeRelease in node-runtime-posts.ts); not seeded,
+  // this is the documented fallback.
+  abandoned_hold_days: 30,
   // Reads of a recent post that is incomplete or has no CVE heading before it
   // is terminal "empty". A pre-announcement has no read cap.
   // Seeded in the node-runtime row by migrations/0020_node_runtime_posts.sql.
@@ -308,6 +315,11 @@ function readNodeConfig(raw: Record<string, unknown>): NodeConfig {
 }
 
 const isOld = (w: Walk, post: FeedItem) => w.now.getTime() - new Date(post.published).getTime() > w.cfg.retry_incomplete_days * 86_400_000;
+// A note on a post older than retry_incomplete_days is not a warning: the post
+// is terminal and the ledger counts it (TCS-113). The summary line still names it.
+const warnUnlessOld = (w: Walk, post: FeedItem, note: string) => {
+  if (!isOld(w, post)) w.warnings.push(note);
+};
 const after = (w: Walk, minutes: number) => new Date(w.now.getTime() + minutes * 60_000).toISOString();
 
 // The row is written after the post's advisories are stored, in the same step as its note.
@@ -359,14 +371,15 @@ async function retryLater(w: Walk, d: DuePost, why: string): Promise<void> {
 // A pre-announcement waits for its CVE headings: pending, read again after
 // pending_recheck_minutes, with no read cap. A pre-announcement older than
 // pre_announcement_max_days is failed with no next check (failed_terminal),
-// with one warning; none when the row was already failed_terminal.
+// with one warning; none when the row was already failed_terminal or the post
+// is older than retry_incomplete_days.
 async function waitPending(w: Walk, d: DuePost): Promise<void> {
   const label = postLabel(d.post.link);
   const n = (d.prev?.state === "pending" ? d.prev.attempts : 0) + 1;
   const maxDays = w.cfg.pre_announcement_max_days;
   if (w.now.getTime() - new Date(d.post.published).getTime() > maxDays * 86_400_000) {
     const wasTerminal = d.prev?.state === "failed" && d.prev.next_check_at === null;
-    if (!wasTerminal) w.warnings.push(`${label}: pre-announcement with no release after ${maxDays} days, not read again`);
+    if (!wasTerminal) warnUnlessOld(w, d.post, `${label}: pre-announcement with no release after ${maxDays} days, not read again`);
     w.summary.push(`${label}: pre-announcement, older than ${maxDays} days, not read again`);
     return write(w, d.post, { state: "failed", attempts: n, last_error: `${d.post.link}: pre-announcement with no release after ${maxDays} days` });
   }
@@ -376,9 +389,10 @@ async function waitPending(w: Walk, d: DuePost): Promise<void> {
 }
 
 // A permanent data problem of one post (an old post that is gone or that the
-// parser cannot complete): one warning, a terminal failed row.
+// parser cannot complete, or a bad link): a terminal failed row, and one
+// warning unless the post is older than retry_incomplete_days.
 async function failTerminal(w: Walk, d: DuePost, note: string, line: string): Promise<void> {
-  w.warnings.push(note);
+  warnUnlessOld(w, d.post, note);
   w.summary.push(`${postLabel(d.post.link)}: ${line}`);
   await write(w, d.post, { state: "failed", attempts: (d.prev?.attempts ?? 0) + 1, last_error: note });
 }
@@ -459,8 +473,8 @@ async function readOne(w: Walk, d: DuePost): Promise<void> {
   if (parsed.cves.length === 0 && parsed.unparsed.length === 0) {
     if (isNodePreAnnouncementParsed(parsed, html)) return waitPending(w, d);
     if (!isOld(w, d.post)) return retryLater(w, d, "no CVE headings");
-    // A historical post with nothing to emit (the 2019 "no updates" post): one warning.
-    if (d.prev?.state !== "empty") w.warnings.push(`${postLabel(d.post.link)}: no CVE headings, older than ${w.cfg.retry_incomplete_days} days, not read again`);
+    // A historical post with nothing to emit (the 2019 "no updates" post): terminal
+    // empty, no warning (it is older than retry_incomplete_days); the ledger counts it.
     w.summary.push(`${postLabel(d.post.link)}: no CVE headings, not read again`);
     return write(w, d.post, { state: "empty", attempts: d.prev?.attempts ?? 0 });
   }
