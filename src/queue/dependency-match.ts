@@ -9,7 +9,7 @@
 import { CHUNK_SIZE, lookupName } from "../check/candidates";
 import { goRuntimeView, isGoToolchainAdvisory, GO_RUNTIME } from "../check/go-runtime";
 import { matchAdvisory, type Dependency } from "../check/match";
-import { PRODUCT_ECOSYSTEM, resolveProducts } from "../check/product";
+import { normalizeProductVersion, PRODUCT_ECOSYSTEM, resolveProducts } from "../check/product";
 import { affectedItem, type AffectedItem } from "../check/run";
 import type { Env } from "../env";
 import { getSettingInt } from "../lib/settings";
@@ -175,13 +175,19 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
       const affected: AffectedItem[] = [];
       for (const d of deps) {
         const dep: Dependency = { ecosystem: d.dep_ecosystem, name: d.dep_name, version: d.version };
-        if (dep.ecosystem === PRODUCT_ECOSYSTEM) dep.comparator = comparators.get(dep.name);
+        if (dep.ecosystem === PRODUCT_ECOSYSTEM) {
+          dep.comparator = comparators.get(dep.name);
+          // A row stored before TCS-140 keeps its raw version (1.24.0-1ubuntu1):
+          // the same strip as /v1/check (TCS-144).
+          if (dep.comparator !== undefined) dep.version = normalizeProductVersion(dep.version, dep.comparator)?.version ?? dep.version;
+        }
         // A `go` runtime dependency reads a toolchain advisory through its runtime view.
         const view = d.ecosystem === GO_RUNTIME && isGoToolchainAdvisory(doc) ? goRuntimeView(doc) : doc;
         const r = matchAdvisory(dep, view);
         if (r.affected) affected.push(affectedItem(dep, view, r));
         // A product advisory with no readable range (TCS-140): delivered as "may affect you".
-        else if (r.skipped === "check_advisory") affected.push({ ...affectedItem(dep, view, r), may_affect: true });
+        // TCS-144: a bound or a stored version the comparator cannot read is "may affect you" too, never dropped.
+        else if (dep.ecosystem === PRODUCT_ECOSYSTEM && (r.skipped === "check_advisory" || r.skipped === "invalid_range" || r.skipped === "invalid_version")) affected.push({ ...affectedItem(dep, view, r), may_affect: true });
       }
       if (affected.length === 0) continue;
       let filter = filters.get(listId);

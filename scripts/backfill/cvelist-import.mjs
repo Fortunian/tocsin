@@ -18,7 +18,8 @@
 //   IMPORT_TOKEN=... node scripts/backfill/cvelist-import.mjs --dir ./cves [--batch 100]
 //
 // Exit 0 when the final batch is recorded. Exit 1 on a 4xx at once, on a 5xx
-// or network error after the retries, or on bad input.
+// or network error after the retries, on a batch the server answers with
+// errors (TCS-144), or on bad input.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -97,7 +98,9 @@ async function main() {
       const body = { records, skipped, last_id: todo[i].id, final: last, start: first };
       const a = await request(url, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) }, retries, backoffMs);
       for (const k of Object.keys(total)) total[k] += a[k];
-      if (a.errors?.length) console.error(`cvelist-import: ${todo[i].id}: ${a.errors.slice(0, 5).join("; ")}`);
+      // A batch with errors stops the run before its final batch, so no
+      // product history is marked complete after a failed batch (TCS-144).
+      if (a.errors?.length) fail(`${todo[i].id}: ${a.errors.length} error(s): ${a.errors.slice(0, 5).join("; ")}`);
       records = [];
       skipped = 0;
       first = false;

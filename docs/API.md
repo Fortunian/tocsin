@@ -227,7 +227,7 @@ os:
     - "openssl 3.0.13-1~deb12u1"
 ```
 
-From a server, `npx tocsin stack detect` runs `nginx -v`, `postgres --version`, `redis-server --version`, `openssl version`, `ssh -V`, `haproxy -v`, `mysqld --version` and `docker --version` and writes `tocsin.stack.yml` with what it finds. `npx tocsin stack check` checks the file (exit 0 clean, 1 affected, 3 unresolved or a failed call). `npx tocsin stack watch --webhook <url>` makes a webhook watch list, uploads the file and prints the webhook secret once.
+From a server, `npx tocsin stack detect` runs `nginx -v`, `postgres --version`, `redis-server --version`, `openssl version`, `ssh -V`, `haproxy -v`, `mysqld --version` and `docker --version` and writes `tocsin.stack.yml` with what it finds. `npx tocsin stack check` checks the file. Exit 1: an item is affected. Exit 3: an item could not be judged (`invalid_version`, `unknown_product`, `partial_coverage`, an `os:` section that is not sent) or the call failed. Exit 0: clean, or the only skips are `check_advisory`; the CLI then prints a `review by hand:` list of those items. `stack watch` uses the same exit codes. `npx tocsin stack watch --webhook <url>` makes a webhook watch list, uploads the file and prints the webhook secret once.
 
 ## Email delivery
 

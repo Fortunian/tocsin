@@ -295,17 +295,38 @@ async function check(io: Io, values: Record<string, unknown>): Promise<number> {
     for (const a of body.affected) io.out(`${a.dependency?.name} ${a.dependency?.version}: ${a.severity ?? "unknown"} ${a.advisory_id ?? ""} ${a.action ?? ""}`.trim());
     for (const s of body.skipped) io.out(`unresolved: ${s.dependency?.name} ${s.dependency?.version} (${s.reason ?? "skipped"})`);
   }
-  if (body.skipped.length > 0) {
-    io.err(`tocsin stack check: ${body.skipped.length} item(s) unresolved; they were not checked`);
-    return 3;
-  }
-  if (osUnsent !== null) {
-    io.err(`tocsin stack check: os ${osUnsent} was not checked`);
-    return 3;
-  }
-  if (body.affected.length > 0) return 1;
-  if (!values.json) io.out(`No known advisory affects the ${body.checked} checked products.`);
+  const code = exitFor(body.affected.length, body.skipped, osUnsent !== null);
+  const unjudged = body.skipped.filter((s) => !REVIEW_BY_HAND.has(s.reason ?? ""));
+  if (unjudged.length > 0) io.err(`tocsin stack check: ${unjudged.length} item(s) unresolved; they were not checked`);
+  if (osUnsent !== null) io.err(`tocsin stack check: os ${osUnsent} was not checked`);
+  printReviewByHand(io, body.skipped, values.json === true);
+  if (code === 0 && body.skipped.length === 0 && !values.json) io.out(`No known advisory affects the ${body.checked} checked products.`);
+  return code;
+}
+
+// Skip reasons a person can settle from the advisory text (TCS-144): the item
+// was judged "may affect you", so they alone never make the exit 3.
+const REVIEW_BY_HAND: ReadonlySet<string> = new Set(["check_advisory", "invalid_range"]);
+
+/**
+ * The exit code of stack check and stack watch (TCS-144): 1 when an item is
+ * affected; else 3 when an item could not be judged (invalid_version,
+ * unknown_product, partial_coverage, any other reason, or an unsent os);
+ * else 0, also when the only skips are check_advisory or invalid_range.
+ */
+export function exitFor(affected: number, skipped: Array<{ reason?: string }>, osUnsent: boolean): number {
+  if (affected > 0) return 1;
+  if (osUnsent || skipped.some((s) => !REVIEW_BY_HAND.has(s.reason ?? ""))) return 3;
   return 0;
+}
+
+// Printed on stdout, or on stderr with --json so stdout stays one JSON document.
+function printReviewByHand(io: Io, skipped: Array<{ dependency?: { name?: string; version?: string }; reason?: string }>, json = false): void {
+  const hand = skipped.filter((s) => REVIEW_BY_HAND.has(s.reason ?? ""));
+  if (hand.length === 0) return;
+  const say = (line: string) => (json ? io.err(line) : io.out(line));
+  say(`review by hand: ${hand.length} item(s) have an advisory whose affected versions are not a range`);
+  for (const s of hand) say(`review by hand: ${s.dependency?.name} ${s.dependency?.version} (${s.reason})`);
 }
 
 async function watch(io: Io, values: Record<string, unknown>): Promise<number> {
@@ -340,7 +361,9 @@ async function watch(io: Io, values: Record<string, unknown>): Promise<number> {
   // A skipped item (invalid_version, check_advisory, ...) was not checked either (TCS-140).
   const skipped = Array.isArray(body.skipped) ? body.skipped : [];
   for (const s of skipped) io.out(`unresolved: ${s.dependency?.name} ${s.dependency?.version} (${s.reason ?? "skipped"})`);
-  return (body.unresolved?.length ?? 0) > 0 || skipped.length > 0 ? 3 : 0;
+  printReviewByHand(io, skipped);
+  const unresolved = (body.unresolved ?? []).map((u) => ({ reason: u.reason ?? "unknown_product" }));
+  return exitFor(body.affected?.length ?? 0, [...unresolved, ...skipped], false);
 }
 
 export async function runStack(io: Io, values: Record<string, unknown>, sub: string | undefined): Promise<number> {

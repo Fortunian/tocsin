@@ -20,6 +20,10 @@ raw.githubusercontent.com), so they copied the saved downloads unchanged.
 | `CVE-2024-31449.json` | raw `main/cves/2024/31xxx/CVE-2024-31449.json`, fetched by the TCS-140 PLAN session (dateUpdated 2026-11-03T23:57:36.621Z) | `5ad6c913d8b471c4` |
 | `CVE-2026-152084.json` | release `cve_2026-12-15_0200Z`, delta zip `deltaCves/` | `13ff29d030a390e8` |
 | `derived-CVE-2024-7347-plus-openssl.json` | DERIVED (see below) | `a899cbde54cc4f3b` |
+| `CVE-2023-38545.json` | raw `main/cves/2023/38xxx/CVE-2023-38545.json`, fetched by the TCS-144 PLAN session (dateUpdated 2026-10-14T23:35:01.977Z) | `84bb571d9adc23bb` |
+| `CVE-2023-2650.json` | raw `main/cves/2023/2xxx/CVE-2023-2650.json`, fetched by the TCS-144 PLAN session (dateUpdated 2026-10-14T20:28:44.585Z) | `2e46e0ca7e760e6f` |
+| `CVE-2025-24813.json` | raw `main/cves/2025/24xxx/CVE-2025-24813.json`, fetched by the TCS-144 PLAN session (dateUpdated 2025-10-29T11:49:44.413Z) | `99343fb96dd8b468` |
+| `CVE-2024-56337.json` | raw `main/cves/2024/56xxx/CVE-2024-56337.json`, fetched by the TCS-144 PLAN session (dateUpdated 2025-11-04T15:59:21.843Z) | `574070e7d522746b` |
 
 - `CVE-2024-7347.json`: catalog product nginx (`F5` / `NGINX Open Source`) plus `F5` / `NGINX Plus` (outside the catalog).
 - `CVE-2021-23017.json`: free-text version (vendor `n/a`, product `Nginx Web Server, Nginx Plus`).
@@ -28,3 +32,5 @@ raw.githubusercontent.com), so they copied the saved downloads unchanged.
 - `CVE-2024-31449.json` (TCS-140): redis, text ranges `">= A, < B"` on 3 branches.
 - `CVE-2026-152084.json`: outside product only (`ONLYOFFICE` / `Document Server`).
 - `derived-CVE-2024-7347-plus-openssl.json`: the reduced fixture with 2 catalog products. It is `CVE-2024-7347.json` with one `OpenSSL` / `OpenSSL` entry appended, whose version strings are the first 2 entries of the real record CVE-2024-5535. The vendor and product strings come from that real record.
+
+- TCS-144: `CVE-2023-38545.json` (curl, the empty range `8.4.0 lessThan 8.4.0`), `CVE-2023-2650.json` (OpenSSL, the empty range `3.1.1 lessThan 3.1.1`), `CVE-2025-24813.json` and `CVE-2024-56337.json` (Tomcat, milestone bounds `9.0.0.M1` and `11.0.0-M1`). The PAN-OS and IOS XE records were not saved; their tests use the CNA vendor and product strings only.

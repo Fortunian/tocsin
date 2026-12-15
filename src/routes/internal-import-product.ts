@@ -13,6 +13,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Env } from "../env";
 import { D1_RETRY_DEFAULTS } from "../ingest/d1-retry";
 import { docsOf, keysOf, resolve, type CveAffected } from "../ingest/cvelist";
+import { PRODUCT_HISTORY_DONE_ALL_SQL } from "../check/product";
 import { InvalidAdvisoryError, upsertAdvisory } from "../ingest/upsert";
 import { jsonUtf8 } from "../lib/http";
 import { getSettingInt } from "../lib/settings";
@@ -101,6 +102,11 @@ route.post(
     const final = b.final === true ? 1 : 0;
     const start = b.start === true ? 1 : 0;
     const res = await db.prepare(BACKFILL_UPSERT_SQL).bind(ECOSYSTEM, new Date().toISOString(), imported, unchanged, skipped, b.last_id, final, oldest, start).first<{ last_id: string; done_at: string | null }>();
+    // TCS-144: the final batch with 0 errors marks the history of each product
+    // that received records and has a CNA alias. scripts/backfill/cvelist-import.mjs
+    // stops at the first batch with errors, so a run with a failed batch never
+    // sends its final batch.
+    if (final === 1 && errors.length === 0) await db.prepare(PRODUCT_HISTORY_DONE_ALL_SQL).run();
     return jsonUtf8(c, { ecosystem: ECOSYSTEM, imported, unchanged, skipped, errors, warnings: warnings.slice(0, 20), last_id: res?.last_id ?? b.last_id, done_at: res?.done_at ?? null }, 200, NO_STORE);
   },
 );
