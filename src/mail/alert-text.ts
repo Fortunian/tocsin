@@ -66,6 +66,13 @@ function block(item: AlertItem, filter: WatchlistFilter, baseUrl: string): strin
   return lines;
 }
 
+// TCS-139 item 6: the one unsubscribe URL. The body link and the
+// List-Unsubscribe header both use it, so a one-click POST from the mail
+// client reaches the same signed POST /v1/unsubscribe as the link.
+export function unsubscribeUrl(baseUrl: string, listId: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/v1/unsubscribe?list=${encodeURIComponent(listId)}&token=${encodeURIComponent(token)}`;
+}
+
 export function renderAlertEmail(input: AlertEmailInput): AlertEmail {
   const baseUrl = input.baseUrl.replace(/\/+$/, "");
   const name = oneLine(input.list.name);
@@ -76,7 +83,7 @@ export function renderAlertEmail(input: AlertEmailInput): AlertEmail {
   const worst = items.length ? items[0].doc.severity.label : "unknown";
   const subject = `Tocsin: ${n} new ${n === 1 ? "advisory" : "advisories"} for "${name}", worst: ${worst}`;
 
-  const unsubscribe = `${baseUrl}/v1/unsubscribe?list=${encodeURIComponent(input.list.id)}&token=${encodeURIComponent(input.unsubscribeToken)}`;
+  const unsubscribe = unsubscribeUrl(baseUrl, input.list.id, input.unsubscribeToken);
   const lines: string[] = [`${n} new ${n === 1 ? "advisory matches" : "advisories match"} your watch list "${name}".`, ""];
   for (const item of items) lines.push(...block(item, input.list.filter, baseUrl), "");
   lines.push(
