@@ -1,4 +1,5 @@
 import { isMinSeverity, type MinSeverity } from "../feed/query";
+import { comparatorEcosystems } from "../check/match/index";
 import { DEFAULT_ECOSYSTEMS } from "../ingest/osv";
 import { checkWebhookUrl } from "./webhook-url";
 
@@ -9,8 +10,14 @@ export const MAX_STRING_CHARS = 200;
 export const MAX_ECOSYSTEMS = 20;
 export const MAX_RUNTIMES = 10;
 export const MAX_FILTER_BYTES = 65_536;
-// The OSV ecosystems we ingest plus the runtime names (CLAUDE.md, Naming).
-export const KNOWN_ECOSYSTEMS: ReadonlySet<string> = new Set([...DEFAULT_ECOSYSTEMS, "node", "php", "python", "go", "deno", "bun"]);
+// TCS-124: every ecosystem the matcher has a comparator for (COMPARATORS) plus
+// "product". The OSV ecosystems we ingest and the runtime names (CLAUDE.md,
+// Naming) stay in the set as the fallback.
+export const KNOWN_ECOSYSTEMS: ReadonlySet<string> = new Set([
+  ...DEFAULT_ECOSYSTEMS,
+  "node", "php", "python", "go", "deno", "bun",
+  ...comparatorEcosystems(),
+]);
 
 // The stored filter of one watch list (watchlists.filter_json).
 export interface WatchlistFilter {

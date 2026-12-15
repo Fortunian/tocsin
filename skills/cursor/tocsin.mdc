@@ -40,6 +40,8 @@ of `node`, `php`, `python`, `go`, `bun` and `deno`. It sends them to the Tocsin 
   (`critical`, `high`, `medium`, `low`, `unknown`), `exploited` (known to be used in attacks),
   `fixed_in` (the first fixed version, or null), `action` (one line: what to do) and `url`
   (the source advisory).
+- A server product (nginx, PostgreSQL, OpenSSL) has `dependency.ecosystem` `product`. A product
+  Tocsin does not know is in `skipped[]` with reason `unknown_product`.
 - `skipped[]`: dependencies the API could not check, with a `reason`. A skipped dependency is
   never clean. Tell the user which ones were skipped.
 - `feed_cursor`: the feed position at check time. To see advisories published after the check,

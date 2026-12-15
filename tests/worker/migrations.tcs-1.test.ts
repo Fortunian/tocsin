@@ -14,19 +14,26 @@ const INDEXES = [
   "idx_advisories_pypi_name",
   "idx_advisories_nvd_pending",
 ];
-const SOURCES = ["bun-runtime", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"];
+// One file per source in tests/worker/sources.d/<id>.json; its body is the seeded config_json (BH-10004).
+const SOURCE_FILES = import.meta.glob("./sources.d/*.json", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const baseName = (path: string, ext: string): string => path.slice(path.lastIndexOf("/") + 1, -ext.length);
+const SOURCES = Object.keys(SOURCE_FILES).map((p) => baseName(p, ".json")).sort();
+// One empty file per migration in tests/worker/migrations.d/<name>.txt.
+const MIGRATIONS = Object.keys(import.meta.glob("./migrations.d/*.txt", { query: "?raw", import: "default", eager: true }))
+  .map((p) => `${baseName(p, ".txt")}.sql`)
+  .sort();
 // TCS-32: migration 0015 seeds the node-runtime history window; every other row keeps "{}".
 // TCS-69: migration 0020 adds the node-runtime recheck knobs.
 // TCS-109: migration 0034 adds pre_announcement_max_days.
 // TCS-111: migration 0036 adds the live count columns of backfill.
 // TCS-130: migration 0038 adds osv_id_checks and 2 more live count columns.
 // TCS-126: migration 0037 adds the email delivery index and 5 mail.alerts settings rows.
+// TCS-124: migration 0039 seeds the cvelist delta cursor and write cap.
 // TCS-38: migration 0024 writes the osv ecosystems list.
 // TCS-116: migration 0035 adds the osv refetch_ids list.
-const SEEDED_CONFIG: Record<string, string> = {
-  "node-runtime": '{"max_posts":20,"backfill_days":4000,"retry_incomplete_days":365,"pending_recheck_minutes":60,"pending_old_recheck_minutes":10080,"max_attempts":10,"retry_schedule_minutes":"60,360,1440,10080","pre_announcement_max_days":30}',
-  osv: '{"ecosystems":["npm","PyPI","Go","Packagist","crates.io","RubyGems","Maven","NuGet","Hex","Pub","Alpine","Debian"],"refetch_ids":["GHSA-fc5q-39xc-vjpf"]}',
-};
+const SEEDED_CONFIG: Record<string, string> = Object.fromEntries(
+  Object.entries(SOURCE_FILES).map(([p, body]) => [baseName(p, ".json"), body.trim()]),
+);
 const ECOSYSTEMS = ["node", "php", "npm", "PyPI", "Go", "crates.io"];
 
 async function plan(sql: string, ...params: unknown[]): Promise<string> {
@@ -63,9 +70,9 @@ async function seedAdvisories(prefix: string, count: number, cursorBase: number)
 }
 
 describe("migrations on a fresh local D1", () => {
-  it("applies 0001..0038", async () => {
+  it("applies 0001..0039", async () => {
     const { results } = await env.DB.prepare("SELECT name FROM d1_migrations ORDER BY id").all<{ name: string }>();
-    expect(results.map((r) => r.name)).toEqual(["0001_init.sql", "0002_seed_sources.sql", "0003_settings.sql", "0004_check_settings.sql", "0005_pypi_name_index.sql", "0006_site_settings.sql", "0007_nvd_pending_index.sql", "0008_published_at_index.sql", "0009_python_runtime_source.sql", "0010_advisory_cves.sql", "0011_python_runtime_records.sql", "0012_source_last_warning.sql", "0013_deno_bun_runtime_sources.sql", "0014_backfill.sql", "0015_node_history.sql", "0016_watchlists.sql", "0017_watchlist_limits.sql", "0018_watchlists_ip_rate.sql", "0019_key_confirm.sql", "0020_node_runtime_posts.sql", "0021_deliveries.sql", "0022_advisories_exploited_at.sql", "0023_watchlist_delivery_health.sql", "0024_osv_more_ecosystems.sql", "0025_webhooks_enqueue_catchup.sql", "0026_webhook_secret_enc.sql", "0027_dns_cache_seconds.sql", "0028_watchlist_dependencies.sql", "0029_send_counters.sql", "0030_mail_dkim.sql", "0031_mail_resend.sql", "0032_action_reports.sql", "0033_social_posts.sql", "0034_node_preannounce_repair.sql", "0035_osv_refetch_withdrawn.sql", "0036_backfill_live_counts.sql", "0037_email_delivery.sql", "0038_osv_id_checks.sql"]);
+    expect(results.map((r) => r.name)).toEqual(MIGRATIONS);
   });
 
   it("creates the 3 tables and the 5 named indexes", async () => {

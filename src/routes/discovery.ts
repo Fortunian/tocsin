@@ -70,6 +70,10 @@ Or JSON:
 
 curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"npm","name":"left-pad","version":"1.3.0"}],"runtimes":{"node":"24.22.0"}}' ${BASE}/v1/check
 
+A server product (catalog name or alias; unknown names are skipped as unknown_product):
+
+curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}' ${BASE}/v1/check
+
 An OS package list (Alpine or Debian): the release plus the list text, from apk list --installed
 (Alpine) or dpkg-query -W -f='\${source:Package} \${Version}\\n' (Debian, source package names):
 
