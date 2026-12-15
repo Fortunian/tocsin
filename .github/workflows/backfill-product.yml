@@ -1,0 +1,48 @@
+name: backfill-product
+
+# The product history backfill (TCS-129). It downloads the CVE List v5
+# "all_CVEs_at_midnight" zip of the latest daily release of
+# CVEProject/cvelistV5 and posts the records to POST /v1/internal/import-product
+# on Tocsin, in batches. A rerun resumes after the last recorded batch.
+# The import writes advisories only: the 30-day age rule
+# (settings webhooks.max_event_age_days) keeps these old advisories from alerts.
+# Needs the repo secret TOCSIN_IMPORT_TOKEN (the same value as the worker secret IMPORT_TOKEN).
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: Records per request (the server's settings row import.max_batch caps it)
+        required: false
+        default: "100"
+
+concurrency:
+  group: backfill-product
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the CVE List v5 bulk zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download --repo CVEProject/cvelistV5 --pattern '*all_CVEs_at_midnight.zip.zip' --dir dl
+          cd dl
+          unzip -q ./*.zip.zip
+          unzip -q cves.zip -d ../cves
+      - name: Import
+        env:
+          TOCSIN_URL: ${{ vars.TOCSIN_URL || 'https://tocsin.sh' }}
+          IMPORT_TOKEN: ${{ secrets.TOCSIN_IMPORT_TOKEN }}
+          BATCH: ${{ inputs.batch }}
+        run: node scripts/backfill/cvelist-import.mjs --dir cves --batch "$BATCH"

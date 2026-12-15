@@ -88,15 +88,19 @@ function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey): Advis
   const base: AdvisoryInput = fromCreator ? incoming : storedBase;
   const vendorIncoming = !fromCreator && key.source.startsWith("vendor-") && !(creator?.source ?? "").startsWith("vendor-");
   const ranges = vendorIncoming ? incoming : base;
+  // TCS-129: an nvd-cpe source adds its CPE ranges to another creator's ranges.
+  const nvdCpeIncoming = !fromCreator && key.source === "nvd-cpe";
+  const affected = nvdCpeIncoming ? union(stored.affected, incoming.affected, canonicalJson) : ranges.affected;
+  const fixedVersions = nvdCpeIncoming ? union(stored.fixed_versions, incoming.fixed_versions, (f) => f).sort() : ranges.fixed_versions;
   return {
     ...base,
-    affected: ranges.affected,
-    fixed_versions: ranges.fixed_versions,
+    affected,
+    fixed_versions: fixedVersions,
     id: stored.id,
     cve_ids: union(stored.cve_ids, incoming.cve_ids, (c) => c).sort(),
     references: union(stored.references, incoming.references, (r) => r),
     sources: union(stored.sources, incoming.sources, sourceKey),
-    severity: base.severity.score === undefined && stored.severity.score !== undefined ? stored.severity : base.severity,
+    severity: base.severity.score === undefined && stored.severity.score !== undefined ? stored.severity : nvdCpeIncoming && base.severity.score === undefined && incoming.severity.score !== undefined ? incoming.severity : base.severity,
     exploited: stored.exploited || incoming.exploited,
     epss: incoming.epss ?? stored.epss,
   };

@@ -129,6 +129,11 @@ The other tools need no key.
 
 Discovery: ${BASE}/.well-known/tocsin.json
 
+## Infrastructure (products)
+
+- ${BASE}/docs/infrastructure   watch products (nginx, OpenSSL, ...) by version
+- POST ${BASE}/v1/watchlists/<id>/stack   set the products on a watchlist (key)
+
 ## Blog
 
 - ${POST_URL}   why Tocsin exists: the October 21 Node and PHP fixes

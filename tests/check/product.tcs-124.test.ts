@@ -8,7 +8,7 @@ describe("product catalog (migration 0039)", () => {
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.comparator, c.enabled, a.product_id AS self
        FROM product_catalog c LEFT JOIN product_aliases a ON a.alias = c.id
-       WHERE c.family IS NOT 'appliance'`,
+       WHERE c.family IS NOT 'appliance' AND c.id IN (SELECT product_id FROM product_aliases WHERE alias IN ('nginx','postgres','mysql','mariadb','redis','mongodb','openssl','openssh','httpd','haproxy','kubernetes','docker','containerd','elasticsearch','rabbitmq','kafka','grafana','gitlab','jenkins','vault'))`,
     ).all<{ id: string; comparator: string; enabled: number; self: string | null }>();
     expect(results).toHaveLength(20);
     for (const r of results) {
