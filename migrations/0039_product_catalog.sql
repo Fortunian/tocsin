@@ -17,7 +17,8 @@
 --
 -- The CNA pair aliases below come from these real CVE 5 records (CNA container,
 -- affected[].vendor / affected[].product), read from CVEProject/cvelistV5 on
--- 2026-12-15 by the TCS-124 PLAN stage:
+-- 2026-12-15 (the first 5 by the TCS-124 PLAN stage, the other 16 by the
+-- TCS-124 repair round):
 --   CVE-2024-7347   vendor "F5"                          product "NGINX Open Source"
 --   CVE-2024-10979  vendor "n/a"                         product "PostgreSQL"
 --   CVE-2024-5535   vendor "OpenSSL"                     product "OpenSSL"
@@ -25,13 +26,40 @@
 --   CVE-2021-23017  vendor "n/a"                         product "Nginx Web Server, Nginx Plus"
 --     (read by the PLAN stage and recorded in tests/fixtures/cvelist/; its
 --     versions are free text, so its row says "check the advisory")
--- The other 16 products have no CNA pair alias yet: this build's EXECUTE stage
--- had no network egress, so no other record was read, and no CNA string is
--- written from memory. Until a later migration adds their pairs, their CVEs
--- resolve only through a CNA cpes[] entry that names the catalog id.
--- The ids mobyproject:moby (Docker Engine) and vmware:rabbitmq (RabbitMQ) are
--- not yet checked against a CPE in a fetched record.
---
+--   CVE-2024-21096  vendor "Oracle Corporation"          product "MySQL Server"
+--   CVE-2023-52969  vendor "MariaDB"                     product "MariaDB"
+--   CVE-2024-31449  vendor "redis"                       product "redis"
+--   CVE-2024-1351   vendor "MongoDB Inc"                 product "MongoDB Server"
+--   CVE-2025-32728  vendor "OpenBSD"                     product "OpenSSH"
+--   CVE-2025-11230  vendor "HAProxy Technologies"        product "HAProxy Community Edition"
+--   CVE-2023-2727   vendor "Kubernetes"                  product "Kubernetes"
+--   CVE-2024-24557  vendor "moby"                        product "moby"
+--   CVE-2024-40635  vendor "containerd"                  product "containerd"
+--   CVE-2024-23450  vendor "Elastic"                     product "Elasticsearch"
+--   CVE-2023-46118  vendor "rabbitmq"                    product "rabbitmq-server"
+--   CVE-2024-27309  vendor "Apache Software Foundation"  product "Apache Kafka"
+--   CVE-2024-9264   vendor "Grafana"                     product "Grafana"
+--   CVE-2023-7028   vendor "GitLab"                      product "GitLab"
+--   CVE-2024-23897  vendor "Jenkins Project"             product "Jenkins"
+--   CVE-2024-2048   vendor "HashiCorp"                   product "Vault"
+-- Each catalog id is the CPE "vendor:product" of a fetched record: a cpes[]
+-- entry of the CVE 5 record (CNA or CISA ADP container), or else the NVD CVE
+-- API 2.0 configurations of the same CVE (services.nvd.nist.gov, 2026-12-15):
+--   f5:nginx (NVD CVE-2021-23017; NVD names CVE-2024-7347 f5:nginx_open_source),
+--   postgresql:postgresql (ADP CVE-2024-10979),
+--   oracle:mysql (NVD CVE-2024-21096; the CNA cpes say oracle:mysql_server),
+--   mariadb:mariadb (NVD CVE-2022-27376), redis:redis (ADP CVE-2024-31449),
+--   mongodb:mongodb (ADP CVE-2024-1351), openssl:openssl (ADP CVE-2024-5535),
+--   openbsd:openssh (ADP CVE-2024-39894), apache:http_server (NVD CVE-2024-38476),
+--   haproxy:haproxy (ADP CVE-2024-45506), kubernetes:kubernetes (NVD CVE-2023-2727),
+--   mobyproject:moby (NVD CVE-2024-24557), linuxfoundation:containerd (NVD
+--   CVE-2024-40635), elastic:elasticsearch (NVD CVE-2024-23450), vmware:rabbitmq
+--   (NVD CVE-2023-46118), apache:kafka (ADP CVE-2024-27309), grafana:grafana
+--   (ADP CVE-2024-9264), gitlab:gitlab (CNA CVE-2023-7028), jenkins:jenkins
+--   (ADP CVE-2024-23897), hashicorp:vault (ADP CVE-2024-2048).
+-- A CNA that names a product differently (for example "Kubernetes"/"kubelet",
+-- "rabbitmq"/"rabbitmq-java-client") does not resolve until a later migration
+-- adds that exact pair from a real record.
 -- Readers:
 --   the cvelist ingester (src/ingest/cvelist.ts) resolves the CNA pair keys of
 --     a batch with PRODUCT_SQL.resolveAliases;
@@ -135,7 +163,23 @@ INSERT OR IGNORE INTO product_aliases (alias, product_id) VALUES
   ('n/a|postgresql', 'postgresql:postgresql'),
   ('openssl|openssl', 'openssl:openssl'),
   ('apache software foundation|apache http server', 'apache:http_server'),
-  ('n/a|nginx web server, nginx plus', 'f5:nginx');
+  ('n/a|nginx web server, nginx plus', 'f5:nginx'),
+  ('oracle corporation|mysql server', 'oracle:mysql'),
+  ('mariadb|mariadb', 'mariadb:mariadb'),
+  ('redis|redis', 'redis:redis'),
+  ('mongodb inc|mongodb server', 'mongodb:mongodb'),
+  ('openbsd|openssh', 'openbsd:openssh'),
+  ('haproxy technologies|haproxy community edition', 'haproxy:haproxy'),
+  ('kubernetes|kubernetes', 'kubernetes:kubernetes'),
+  ('moby|moby', 'mobyproject:moby'),
+  ('containerd|containerd', 'linuxfoundation:containerd'),
+  ('elastic|elasticsearch', 'elastic:elasticsearch'),
+  ('rabbitmq|rabbitmq-server', 'vmware:rabbitmq'),
+  ('apache software foundation|apache kafka', 'apache:kafka'),
+  ('grafana|grafana', 'grafana:grafana'),
+  ('gitlab|gitlab', 'gitlab:gitlab'),
+  ('jenkins project|jenkins', 'jenkins:jenkins'),
+  ('hashicorp|vault', 'hashicorp:vault');
 
 -- The cvelist source. Each key is a knob with a code fallback in
 -- src/ingest/cvelist.ts (CVELIST_DEFAULTS):
@@ -146,4 +190,4 @@ INSERT OR IGNORE INTO product_aliases (alias, product_id) VALUES
 --   seed_cve_ids          real CVE ids fetched once each (skipped when stored),
 --                         the records the CNA pair aliases above came from
 INSERT OR IGNORE INTO sources (id, kind, enabled, config_json) VALUES
-  ('cvelist', 'cvelist', 1, '{"max_commits_per_tick":20,"max_records_per_tick":150,"max_writes_per_tick":200,"file_pages_per_tick":5,"seed_cve_ids":["CVE-2024-10979","CVE-2024-38476","CVE-2024-5535","CVE-2024-7347"]}');
+  ('cvelist', 'cvelist', 1, '{"max_commits_per_tick":20,"max_records_per_tick":150,"max_writes_per_tick":200,"file_pages_per_tick":5,"seed_cve_ids":["CVE-2023-2727","CVE-2023-46118","CVE-2023-52969","CVE-2023-7028","CVE-2024-10979","CVE-2024-1351","CVE-2024-2048","CVE-2024-21096","CVE-2024-23450","CVE-2024-23897","CVE-2024-24557","CVE-2024-27309","CVE-2024-31449","CVE-2024-38476","CVE-2024-40635","CVE-2024-5535","CVE-2024-7347","CVE-2024-9264","CVE-2025-11230","CVE-2025-32728"]}');

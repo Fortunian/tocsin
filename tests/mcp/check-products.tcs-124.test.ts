@@ -48,10 +48,14 @@ describe("tocsin_check products (TCS-124)", () => {
     expect(r.human).toContain("1 skipped");
   });
 
-  it("the input schema accepts products and caps the list at 100", () => {
+  it("the input schema accepts products with no count cap of its own (the API's check.max_body_bytes is the cap)", async () => {
     const schema = z.object(checkInput);
     expect(schema.safeParse({ products: [{ name: "nginx", version: "1.25.3" }] }).success).toBe(true);
+    expect(schema.safeParse({ products: [{ name: "", version: "1" }] }).success).toBe(false);
     const many = Array.from({ length: 101 }, (_, i) => ({ name: `p${i}`, version: "1" }));
-    expect(schema.safeParse({ products: many }).success).toBe(false);
+    expect(schema.safeParse({ products: many }).success).toBe(true);
+    const { api, calls } = fakeApi({ ...EMPTY, checked: 101 });
+    await check(api, { products: many });
+    expect(JSON.parse(String(calls[0].body)).dependencies).toHaveLength(101);
   });
 });

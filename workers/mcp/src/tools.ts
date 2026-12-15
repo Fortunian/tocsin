@@ -25,10 +25,10 @@ export const checkInput = {
   lockfile_name: z.string().min(1).optional().describe("package-lock.json, pnpm-lock.yaml, yarn.lock, requirements.txt, go.sum, composer.lock, Cargo.lock, Gemfile.lock, pom.xml, gradle.lockfile, packages.lock.json, mix.lock, pubspec.lock"),
   lockfile_text: z.string().min(1).optional().describe("The full lockfile text"),
   runtimes: z.record(z.string(), z.string()).optional().describe('Runtime versions, for example {"node":"24.22.0"}'),
-  // 100 matches the API's page cap (CLAUDE.md rule 8); the API stays the authority on its body cap.
+  // No count cap here: the API is the authority on the body size (settings row
+  // check.max_body_bytes) and answers a body over it with its own error.
   products: z
     .array(z.object({ name: z.string().min(1), version: z.string().min(1) }))
-    .max(100)
     .optional()
     .describe('Self-hosted products, for example [{"name":"nginx","version":"1.25.3"}]. An unknown name comes back in skipped as unknown_product.'),
 };

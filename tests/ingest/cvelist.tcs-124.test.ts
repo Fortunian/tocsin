@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { NAMED_COMPARATORS } from "../../src/check/match/index";
 import { CVELIST_CURSOR_KEY, type CvelistCursor } from "../../src/ingest/cvelist";
-import { FREE_TEXT_ACTION, normalizeCveRecord, rangesOfVersion, recordKeys, type ResolvedProduct } from "../../src/ingest/cvelist-normalize";
+import { FREE_TEXT_ACTION, normalizeCveRecord, rangesOfUnaffected, rangesOfVersion, recordKeys, type ResolvedProduct } from "../../src/ingest/cvelist-normalize";
 import { PRODUCT_SQL } from "../../src/ingest/product-catalog";
 import { defaultRegistry, runIngesters, type SourceOutcome } from "../../src/ingest/registry";
 import type { Advisory } from "../../src/schema/advisory";
@@ -139,8 +139,12 @@ describe("cvelist through runIngesters", () => {
     const byId = Object.fromEntries((await rows()).map((r) => [r.source_id, doc(r)]));
 
     const nginx = byId["CVE-2024-7347|f5:nginx"];
-    // version 1.5.13, lessThan "*", changes 1.26.2 and 1.27.1 unaffected.
-    expect(nginx.affected).toEqual([{ introduced: "1.5.13", fixed: "1.26.2" }]);
+    // version 1.5.13, lessThan "*", changes 1.26.2 and 1.27.1 unaffected: one
+    // fix per release line, so the 1.27 line up to 1.27.1 is affected too.
+    expect(nginx.affected).toEqual([
+      { introduced: "1.5.13", fixed: "1.26.2" },
+      { introduced: "1.27.0", fixed: "1.27.1" },
+    ]);
     expect(nginx.fixed_versions).toEqual(["1.26.2", "1.27.1"]);
     expect(nginx.action).toBe("Upgrade nginx to 1.26.2 (1.26.x) or 1.27.1 (1.27.x) or later.");
     // The CNA lists CVSS 3.1 (4.7) and CVSS 4.0 (5.7); 4.0 comes first.
@@ -162,6 +166,17 @@ describe("cvelist through runIngesters", () => {
     expect(
       rangesOfVersion({ status: "affected", version: "1.0", lessThan: "*", changes: [{ at: "1.2", status: "unaffected" }, { at: "1.5", status: "affected" }] }),
     ).toEqual({ ranges: [{ introduced: "1.0", fixed: "1.2" }, { introduced: "1.5" }], fixed: ["1.2"] });
+    // Branch fixes: a run of unaffected changes is one fix per line, in any order.
+    expect(
+      rangesOfVersion({ status: "affected", version: "2.6", lessThan: "*", changes: [{ at: "7.2.6", status: "unaffected" }, { at: "6.2.16", status: "unaffected" }, { at: "7.4.1", status: "unaffected" }] }),
+    ).toEqual({
+      ranges: [{ introduced: "2.6", fixed: "6.2.16" }, { introduced: "6.3.0", fixed: "7.2.6" }, { introduced: "7.3.0", fixed: "7.4.1" }],
+      fixed: ["7.2.6", "6.2.16", "7.4.1"],
+    });
+    // Lines that cannot be read (two fixes on one line): one range to the highest fix.
+    expect(
+      rangesOfVersion({ status: "affected", version: "1.0", lessThan: "*", changes: [{ at: "1.2.3", status: "unaffected" }, { at: "1.2.7", status: "unaffected" }] }),
+    ).toEqual({ ranges: [{ introduced: "1.0", fixed: "1.2.7" }], fixed: ["1.2.3", "1.2.7"] });
   });
 
   it("stores the free-text record with its raw bounds, and last_warning names the CVE", async () => {
@@ -330,5 +345,37 @@ describe("cvelist resolution table", () => {
     const r = rec([{ vendor: "F5", product: "NGINX Open Source", versions: v }], "REJECTED");
     const n = normalizeCveRecord(r, await resolvedFor(r), (name) => NAMED_COMPARATORS[name]);
     expect(n).toMatchObject({ rejected: true, docs: [] });
+  });
+});
+
+// Pure mapping, no feed read: outside the describe whose afterEach expects requests.
+describe("rangesOfUnaffected (TCS-124 repair)", () => {
+  it("defaultStatus affected with only unaffected spans (the Jenkins shape) maps to the gaps between the spans", () => {
+    const dotted = NAMED_COMPARATORS.dotted;
+    // The versions of the real record tests/fixtures/cvelist/catalog/CVE-2024-23897.json.
+    const jenkins = [
+      { lessThan: "1.606", status: "unaffected", version: "0" },
+      { lessThan: "*", status: "unaffected", version: "2.442" },
+      { lessThan: "2.426.*", status: "unaffected", version: "2.426.3" },
+      { lessThan: "2.440.*", status: "unaffected", version: "2.440.1" },
+    ];
+    expect(rangesOfUnaffected(jenkins, dotted)).toEqual({
+      ranges: [
+        { introduced: "1.606", fixed: "2.426.3" },
+        { introduced: "2.427.0", fixed: "2.440.1" },
+        { introduced: "2.441.0", fixed: "2.442" },
+      ],
+      fixed: ["2.426.3", "2.440.1", "2.442"],
+    });
+    // No span with an open end: the last gap has no upper bound.
+    expect(rangesOfUnaffected([{ status: "unaffected", version: "1.0", lessThanOrEqual: "1.4" }], dotted)).toEqual({
+      ranges: [{ introduced: "0", fixed: "1.0" }, { introduced: "1.4" }],
+      fixed: ["1.0"],
+    });
+    // A span that cannot be placed keeps its raw bounds (the matcher reports invalid_range).
+    expect(rangesOfUnaffected([{ status: "unaffected", version: "n/a", lessThan: "*" }], dotted)).toEqual({
+      ranges: [{ introduced: "n/a", fixed: "*" }],
+      fixed: [],
+    });
   });
 });

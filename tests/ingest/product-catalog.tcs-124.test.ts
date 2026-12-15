@@ -9,6 +9,8 @@ import {
   PRODUCT_SQL,
   productAliasKey,
 } from "../../src/ingest/product-catalog";
+import { NAMED_COMPARATORS } from "../../src/check/match/index";
+import { normalizeCveRecord, recordKeys, type ResolvedProduct } from "../../src/ingest/cvelist-normalize";
 
 // TCS-124 T1 + T2: migration 0039 (product_catalog, product_aliases, the
 // cvelist sources row) and the catalog helpers that read it.
@@ -37,6 +39,32 @@ const CATALOG_IDS = [
   "redis:redis",
   "vmware:rabbitmq",
 ];
+
+// The real CVE 5 records the CNA pair aliases of migration 0039 come from
+// (tests/fixtures/cvelist/README.md), and the catalog product each one must
+// resolve to. CVE-2024-7347 and CVE-2021-23017 (nginx) are in the parent folder.
+const CATALOG_RECORDS = import.meta.glob<unknown>("../fixtures/cvelist/catalog/*.json", { eager: true, import: "default" });
+const RECORD_PRODUCT: Record<string, string> = {
+  "CVE-2023-2727": "kubernetes:kubernetes",
+  "CVE-2023-46118": "vmware:rabbitmq",
+  "CVE-2023-52969": "mariadb:mariadb",
+  "CVE-2023-7028": "gitlab:gitlab",
+  "CVE-2024-10979": "postgresql:postgresql",
+  "CVE-2024-1351": "mongodb:mongodb",
+  "CVE-2024-2048": "hashicorp:vault",
+  "CVE-2024-21096": "oracle:mysql",
+  "CVE-2024-23450": "elastic:elasticsearch",
+  "CVE-2024-23897": "jenkins:jenkins",
+  "CVE-2024-24557": "mobyproject:moby",
+  "CVE-2024-27309": "apache:kafka",
+  "CVE-2024-31449": "redis:redis",
+  "CVE-2024-38476": "apache:http_server",
+  "CVE-2024-40635": "linuxfoundation:containerd",
+  "CVE-2024-5535": "openssl:openssl",
+  "CVE-2024-9264": "grafana:grafana",
+  "CVE-2025-11230": "haproxy:haproxy",
+  "CVE-2025-32728": "openbsd:openssh",
+};
 
 type Resolved = { alias: string; product_id: string; comparator: string };
 
@@ -92,6 +120,22 @@ describe("migration 0039: product_catalog and product_aliases", () => {
       cnaPairKey("OpenSSL", "OpenSSL"), // CVE-2024-5535
       cnaPairKey("Apache Software Foundation", "Apache HTTP Server"), // CVE-2024-38476
       cnaPairKey("n/a", "Nginx Web Server, Nginx Plus"), // CVE-2021-23017 (tests/fixtures/cvelist)
+      cnaPairKey("Oracle Corporation", "MySQL Server"), // CVE-2024-21096
+      cnaPairKey("MariaDB", "MariaDB"), // CVE-2023-52969
+      cnaPairKey("redis", "redis"), // CVE-2024-31449
+      cnaPairKey("MongoDB Inc", "MongoDB Server"), // CVE-2024-1351
+      cnaPairKey("OpenBSD", "OpenSSH"), // CVE-2025-32728
+      cnaPairKey("HAProxy Technologies", "HAProxy Community Edition"), // CVE-2025-11230
+      cnaPairKey("Kubernetes", "Kubernetes"), // CVE-2023-2727
+      cnaPairKey("moby", "moby"), // CVE-2024-24557
+      cnaPairKey("containerd", "containerd"), // CVE-2024-40635
+      cnaPairKey("Elastic", "Elasticsearch"), // CVE-2024-23450
+      cnaPairKey("rabbitmq", "rabbitmq-server"), // CVE-2023-46118
+      cnaPairKey("Apache Software Foundation", "Apache Kafka"), // CVE-2024-27309
+      cnaPairKey("Grafana", "Grafana"), // CVE-2024-9264
+      cnaPairKey("GitLab", "GitLab"), // CVE-2023-7028
+      cnaPairKey("Jenkins Project", "Jenkins"), // CVE-2024-23897
+      cnaPairKey("HashiCorp", "Vault"), // CVE-2024-2048
     ]);
     expect(Object.fromEntries(rows.map((r) => [r.alias, r.product_id]))).toEqual({
       "f5|nginx open source": "f5:nginx",
@@ -99,7 +143,50 @@ describe("migration 0039: product_catalog and product_aliases", () => {
       "openssl|openssl": "openssl:openssl",
       "apache software foundation|apache http server": "apache:http_server",
       "n/a|nginx web server, nginx plus": "f5:nginx",
+      "oracle corporation|mysql server": "oracle:mysql",
+      "mariadb|mariadb": "mariadb:mariadb",
+      "redis|redis": "redis:redis",
+      "mongodb inc|mongodb server": "mongodb:mongodb",
+      "openbsd|openssh": "openbsd:openssh",
+      "haproxy technologies|haproxy community edition": "haproxy:haproxy",
+      "kubernetes|kubernetes": "kubernetes:kubernetes",
+      "moby|moby": "mobyproject:moby",
+      "containerd|containerd": "linuxfoundation:containerd",
+      "elastic|elasticsearch": "elastic:elasticsearch",
+      "rabbitmq|rabbitmq-server": "vmware:rabbitmq",
+      "apache software foundation|apache kafka": "apache:kafka",
+      "grafana|grafana": "grafana:grafana",
+      "gitlab|gitlab": "gitlab:gitlab",
+      "jenkins project|jenkins": "jenkins:jenkins",
+      "hashicorp|vault": "hashicorp:vault",
     });
+  });
+
+  it("every catalog product has a real CVE record that resolves to it and makes one doc (no product from memory)", async () => {
+    const byFile = Object.fromEntries(Object.entries(CATALOG_RECORDS).map(([path, rec]) => [path.replace(/^.*\/(CVE-[\d-]+)\.json$/, "$1"), rec]));
+    expect(Object.keys(byFile).sort()).toEqual(Object.keys(RECORD_PRODUCT).sort());
+    // With nginx (CVE-2024-7347, in the parent folder) every catalog id is covered.
+    expect([...new Set([...Object.values(RECORD_PRODUCT), "f5:nginx"])].sort()).toEqual(CATALOG_IDS);
+    for (const [cve, productId] of Object.entries(RECORD_PRODUCT)) {
+      const record = byFile[cve];
+      const { results } = await env.DB.prepare(PRODUCT_SQL.resolveAliases).bind(JSON.stringify(recordKeys(record))).all<ResolvedProduct & { alias: string }>();
+      const resolved = new Map(results.map((r) => [r.alias, r]));
+      const out = normalizeCveRecord(record, resolved, (n) => (Object.hasOwn(NAMED_COMPARATORS, n) ? NAMED_COMPARATORS[n] : undefined));
+      expect(out.cveId, cve).toBe(cve);
+      expect(out.docs.map((d) => d.doc.component), cve).toEqual([productId]);
+      expect(out.docs[0].key.source_id, cve).toBe(`${cve}|${productId}`);
+      expect(out.docs[0].doc.affected.length, cve).toBeGreaterThan(0);
+    }
+    // Jenkins writes defaultStatus "affected" with only "unaffected" spans; the doc holds the gaps.
+    const jenkins = byFile["CVE-2024-23897"];
+    const { results } = await env.DB.prepare(PRODUCT_SQL.resolveAliases).bind(JSON.stringify(recordKeys(jenkins))).all<ResolvedProduct & { alias: string }>();
+    const out = normalizeCveRecord(jenkins, new Map(results.map((r) => [r.alias, r])), (n) => NAMED_COMPARATORS[n as keyof typeof NAMED_COMPARATORS]);
+    expect(out.docs[0].doc.affected).toEqual([
+      { introduced: "1.606", fixed: "2.426.3" },
+      { introduced: "2.427.0", fixed: "2.440.1" },
+      { introduced: "2.441.0", fixed: "2.442" },
+    ]);
+    expect(out.warnings).toEqual([]);
   });
 
   it("seeds the cvelist sources row with its per-tick caps and the seed CVE ids", async () => {
@@ -116,7 +203,12 @@ describe("migration 0039: product_catalog and product_aliases", () => {
       max_records_per_tick: 150,
       max_writes_per_tick: 200,
       file_pages_per_tick: 5,
-      seed_cve_ids: ["CVE-2024-10979", "CVE-2024-38476", "CVE-2024-5535", "CVE-2024-7347"],
+      seed_cve_ids: [
+        "CVE-2023-2727", "CVE-2023-46118", "CVE-2023-52969", "CVE-2023-7028", "CVE-2024-10979",
+        "CVE-2024-1351", "CVE-2024-2048", "CVE-2024-21096", "CVE-2024-23450", "CVE-2024-23897",
+        "CVE-2024-24557", "CVE-2024-27309", "CVE-2024-31449", "CVE-2024-38476", "CVE-2024-40635",
+        "CVE-2024-5535", "CVE-2024-7347", "CVE-2024-9264", "CVE-2025-11230", "CVE-2025-32728",
+      ],
     });
   });
 

@@ -13,7 +13,7 @@ function oneLine(s: string): string {
 
 // The line of each version at `depth` segments ("6.28.1" -> "6"), or undefined
 // when a needed segment is not all digits or two versions share a line.
-function lineLabels(versions: string[], depth: number): string[] | undefined {
+export function lineLabels(versions: string[], depth: number): string[] | undefined {
   const labels: string[] = [];
   for (const v of versions) {
     const parts = v.split(".").slice(0, depth);

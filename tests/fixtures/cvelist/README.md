@@ -62,12 +62,43 @@ written by hand, except in the one `derived-` file below.
   So the file has 2 catalog products (nginx, OpenSSL) and 1 product outside
   the catalog (NGINX Plus).
 
+## catalog/: one real record per catalog product
+
+The TCS-124 repair round fetched these records on 2026-12-15 from
+`https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/<year>/<n>xxx/<CVE>.json`
+and saved them unchanged. Each one gives the CNA pair alias of one catalog
+product in migration 0039, and its id is in the `seed_cve_ids` of the
+cvelist source row. The catalog id was checked against a CPE in a fetched
+record: the CVE 5 record's own `cpes` (CNA or CISA ADP container), or the
+NVD CVE API 2.0 answer (`https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=<CVE>`)
+for the CVE named. `f5:nginx` is in the NVD answer for CVE-2021-23017.
+`tests/ingest/product-catalog.tcs-124.test.ts` resolves each record through
+the seeded aliases and asserts one doc for its product.
+
+| File | CNA vendor | CNA product | Catalog id | CPE checked in |
+|---|---|---|---|---|
+| `catalog/CVE-2023-2727.json` | `Kubernetes` | `Kubernetes` | `kubernetes:kubernetes` | NVD |
+| `catalog/CVE-2023-46118.json` | `rabbitmq` | `rabbitmq-server` | `vmware:rabbitmq` | NVD |
+| `catalog/CVE-2023-52969.json` | `MariaDB` | `MariaDB` | `mariadb:mariadb` | NVD CVE-2022-27376 |
+| `catalog/CVE-2023-7028.json` | `GitLab` | `GitLab` | `gitlab:gitlab` | CNA cpes |
+| `catalog/CVE-2024-10979.json` | `n/a` | `PostgreSQL` | `postgresql:postgresql` | ADP cpes |
+| `catalog/CVE-2024-1351.json` | `MongoDB Inc` | `MongoDB Server` | `mongodb:mongodb` | ADP cpes |
+| `catalog/CVE-2024-2048.json` | `HashiCorp` | `Vault` | `hashicorp:vault` | ADP cpes |
+| `catalog/CVE-2024-21096.json` | `Oracle Corporation` | `MySQL Server` | `oracle:mysql` | NVD (the CNA cpes say oracle:mysql_server) |
+| `catalog/CVE-2024-23450.json` | `Elastic` | `Elasticsearch` | `elastic:elasticsearch` | NVD |
+| `catalog/CVE-2024-23897.json` | `Jenkins Project` | `Jenkins` | `jenkins:jenkins` | ADP cpes |
+| `catalog/CVE-2024-24557.json` | `moby` | `moby` | `mobyproject:moby` | NVD |
+| `catalog/CVE-2024-27309.json` | `Apache Software Foundation` | `Apache Kafka` | `apache:kafka` | ADP cpes |
+| `catalog/CVE-2024-31449.json` | `redis` | `redis` | `redis:redis` | ADP cpes |
+| `catalog/CVE-2024-38476.json` | `Apache Software Foundation` | `Apache HTTP Server` | `apache:http_server` | NVD |
+| `catalog/CVE-2024-40635.json` | `containerd` | `containerd` | `linuxfoundation:containerd` | NVD |
+| `catalog/CVE-2024-5535.json` | `OpenSSL` | `OpenSSL` | `openssl:openssl` | ADP cpes |
+| `catalog/CVE-2024-9264.json` | `Grafana` | `Grafana` | `grafana:grafana` | ADP cpes |
+| `catalog/CVE-2025-11230.json` | `HAProxy Technologies` | `HAProxy Community Edition` | `haproxy:haproxy` | ADP cpes of CVE-2024-45506 |
+| `catalog/CVE-2025-32728.json` | `OpenBSD` | `OpenSSH` | `openbsd:openssh` | ADP cpes of CVE-2024-39894 |
+
 ## Not recorded
 
-- No full real record of PostgreSQL (CVE-2024-10979) or OpenSSL
-  (CVE-2024-5535) is in this folder. The PLAN session printed only their
-  first 2 version entries, and this session could not fetch them. Record them
-  from the URLs above when a session has GitHub access.
 - `commit-bf7bc25ffe.json` lists real 2026 records that are not in this
   folder. The ingester test answers the commit's file list with the paths of
   the records above (tests/ingest/cvelist-fake.tcs-124.ts). The commit fixture

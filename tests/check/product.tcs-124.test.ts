@@ -90,6 +90,18 @@ describe("POST /v1/check, ecosystem product", () => {
     expect(hit[0].url).toBe("https://www.cve.org/CVERecord?id=CVE-2024-7347");
   });
 
+  it("a version on the later fix line (nginx 1.27.0) is affected with that line's fix, and its fix (1.27.1) is not", async () => {
+    const dep = { ecosystem: "product", name: "nginx", version: "1.27.0" };
+    const a = await postCheck([dep]);
+    const hit = a.affected.filter((x) => x.advisory_id === nginxId);
+    expect(hit).toHaveLength(1);
+    expect(hit[0].dependency).toEqual(dep);
+    expect(hit[0].fixed_in).toBe("1.27.1");
+    const fixedDep = { ecosystem: "product", name: "nginx", version: "1.27.1" };
+    const b = await postCheck([fixedDep]);
+    expect(b.affected.filter((x) => x.advisory_id === nginxId)).toEqual([]);
+  });
+
   it("the alias lookup is case- and space-insensitive, and the catalog id resolves too", async () => {
     const a = await postCheck([
       { ecosystem: "product", name: " NGINX ", version: "1.25.3" },
