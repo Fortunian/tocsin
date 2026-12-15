@@ -1,0 +1,119 @@
+{
+ "document": {
+  "category": "csaf_security_advisory",
+  "csaf_version": "2.0",
+  "title": "PAN-OS: OS Command Injection in GlobalProtect",
+  "publisher": {
+   "category": "vendor",
+   "name": "Palo Alto Networks",
+   "namespace": "https://example.invalid"
+  },
+  "tracking": {
+   "id": "PAN-SA-2024-0005",
+   "initial_release_date": "2024-02-08T00:00:00Z",
+   "current_release_date": "2024-03-01T00:00:00Z",
+   "status": "final",
+   "version": "1",
+   "revision_history": []
+  },
+  "references": [
+   {
+    "category": "self",
+    "url": "https://security.paloaltonetworks.com/CVE-2024-3400",
+    "summary": "PAN-SA-2024-0005"
+   }
+  ]
+ },
+ "product_tree": {
+  "branches": [
+   {
+    "category": "vendor",
+    "name": "Palo Alto Networks",
+    "branches": [
+     {
+      "category": "product_name",
+      "name": "PAN-OS",
+      "branches": [
+       {
+        "category": "product_version_range",
+        "name": ">=11.1.0 <11.1.2-h3",
+        "product": {
+         "product_id": "A0",
+         "name": "PAN-OS >=11.1.0 <11.1.2-h3"
+        }
+       },
+       {
+        "category": "product_version_range",
+        "name": ">=11.0.0 <11.0.4-h1",
+        "product": {
+         "product_id": "A1",
+         "name": "PAN-OS >=11.0.0 <11.0.4-h1"
+        }
+       },
+       {
+        "category": "product_version",
+        "name": "11.1.2-h3",
+        "product": {
+         "product_id": "F0",
+         "name": "PAN-OS 11.1.2-h3"
+        }
+       },
+       {
+        "category": "product_version",
+        "name": "11.0.4-h1",
+        "product": {
+         "product_id": "F1",
+         "name": "PAN-OS 11.0.4-h1"
+        }
+       }
+      ]
+     },
+     {
+      "category": "product_name",
+      "name": "OutOfCatalogProduct",
+      "branches": [
+       {
+        "category": "product_version",
+        "name": "1.0",
+        "product": {
+         "product_id": "X0",
+         "name": "x"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2024-3400",
+   "notes": [
+    {
+     "category": "description",
+     "text": "PAN-OS: OS Command Injection in GlobalProtect"
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "A0",
+     "A1",
+     "X0"
+    ],
+    "fixed": [
+     "F0",
+     "F1"
+    ]
+   },
+   "scores": [
+    {
+     "cvss_v3": {
+      "baseScore": 10.0,
+      "version": "3.1"
+     }
+    }
+   ]
+  }
+ ]
+}

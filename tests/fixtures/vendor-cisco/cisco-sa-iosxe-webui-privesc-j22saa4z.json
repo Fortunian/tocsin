@@ -1,0 +1,119 @@
+{
+ "document": {
+  "category": "csaf_security_advisory",
+  "csaf_version": "2.0",
+  "title": "Cisco IOS XE Software Web UI Privilege Escalation",
+  "publisher": {
+   "category": "vendor",
+   "name": "Cisco",
+   "namespace": "https://example.invalid"
+  },
+  "tracking": {
+   "id": "cisco-sa-iosxe-webui-privesc-j22SaA4z",
+   "initial_release_date": "2024-02-08T00:00:00Z",
+   "current_release_date": "2024-03-01T00:00:00Z",
+   "status": "final",
+   "version": "1",
+   "revision_history": []
+  },
+  "references": [
+   {
+    "category": "self",
+    "url": "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-iosxe-webui-privesc-j22SaA4z",
+    "summary": "cisco-sa-iosxe-webui-privesc-j22SaA4z"
+   }
+  ]
+ },
+ "product_tree": {
+  "branches": [
+   {
+    "category": "vendor",
+    "name": "Cisco",
+    "branches": [
+     {
+      "category": "product_name",
+      "name": "Cisco IOS XE Software",
+      "branches": [
+       {
+        "category": "product_version",
+        "name": "17.9.1",
+        "product": {
+         "product_id": "A0",
+         "name": "Cisco IOS XE Software 17.9.1"
+        }
+       },
+       {
+        "category": "product_version",
+        "name": "17.9.2",
+        "product": {
+         "product_id": "A1",
+         "name": "Cisco IOS XE Software 17.9.2"
+        }
+       },
+       {
+        "category": "product_version",
+        "name": "17.9.3",
+        "product": {
+         "product_id": "A2",
+         "name": "Cisco IOS XE Software 17.9.3"
+        }
+       },
+       {
+        "category": "product_version",
+        "name": "17.9.4a",
+        "product": {
+         "product_id": "F0",
+         "name": "Cisco IOS XE Software 17.9.4a"
+        }
+       }
+      ]
+     },
+     {
+      "category": "product_name",
+      "name": "OutOfCatalogProduct",
+      "branches": [
+       {
+        "category": "product_version",
+        "name": "1.0",
+        "product": {
+         "product_id": "X0",
+         "name": "x"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2023-20198",
+   "notes": [
+    {
+     "category": "description",
+     "text": "Cisco IOS XE Software Web UI Privilege Escalation"
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "A0",
+     "A1",
+     "A2",
+     "X0"
+    ],
+    "fixed": [
+     "F0"
+    ]
+   },
+   "scores": [
+    {
+     "cvss_v3": {
+      "baseScore": 10.0,
+      "version": "3.1"
+     }
+    }
+   ]
+  }
+ ]
+}

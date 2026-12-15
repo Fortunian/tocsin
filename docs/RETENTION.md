@@ -171,3 +171,7 @@ The product catalog (TCS-124): one row per watched product, keyed by the CPE id 
 ## product_aliases
 
 The names that resolve to a `product_catalog` row (TCS-124), about 70 rows: the catalog id, the names a user types, and one `cna vendor|cna product` pair per real CVE record read. Fixed reference rows, written only by migrations. No delete job.
+
+### vendor_fortinet_docs, vendor_cisco_docs, vendor_paloalto_docs
+
+The CSAF document ledgers of the vendor appliance sources (TCS-128). Each table has one row per document path in the vendor's `changes.csv`. A row holds the outcome (`ok`, `empty`, `pending` or `failed`), the attempt count and the next check time. A failed fetch is tried again after `retry_after_s`, up to `max_attempts` times. A document that does not parse is `failed` with no next check. Rows are kept forever, the same as `advisories`. If a row is deleted, the ingester reads that document again. The vendor's document set limits the row count: under 10,000 rows per table in 12 months. No delete job.
