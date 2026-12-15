@@ -17,6 +17,8 @@ const FIXTURES: Record<string, { stdout?: string; stderr?: string }> = {
   "haproxy -v": { stdout: "HAProxy version 2.8.5-1ubuntu3 2023/12/07 - https://haproxy.org/\n" },
   "mysqld --version": { stdout: "/usr/sbin/mysqld  Ver 8.0.36-0ubuntu0.22.04.1 for Linux on x86_64 ((Ubuntu))\n" },
   "docker --version": { stdout: "Docker version 24.0.7, build afdd53b\n" },
+  "kubectl version --client": { stdout: "Client Version: v1.29.2\nKustomize Version: v5.0.4\n" },
+  "psql --version": { stdout: "psql (PostgreSQL) 16.2 (Debian 16.2-1.pgdg120+2)\n" },
 };
 
 const EXPECTED: Record<string, string> = {
@@ -24,10 +26,11 @@ const EXPECTED: Record<string, string> = {
   postgresql: "16.2",
   redis: "7.2.4",
   openssl: "3.0.13",
-  openssh: "9.6",
+  openssh: "9.6p1",
   haproxy: "2.8.5",
   mysql: "8.0.36",
   moby: "24.0.7",
+  kubernetes: "1.29.2",
 };
 
 let io: FakeIo | undefined;

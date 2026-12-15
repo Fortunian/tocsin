@@ -1,7 +1,7 @@
 // Vendor-product dependencies (TCS-124). A dependency of ecosystem "product"
 // names a product by any alias in product_aliases. One indexed read resolves
 // every name of a check: the alias primary key, then the catalog primary key.
-import type { Dependency } from "./match";
+import { comparatorByName, type Dependency } from "./match";
 
 export const PRODUCT_ECOSYSTEM = "product";
 
@@ -21,18 +21,93 @@ export interface ProductHistory {
   since: string | null;
 }
 
+// The only suffixes a product version may lose (TCS-140). Each is a packaging
+// or edition mark, not a part of the upstream version. A strip runs only for
+// the `dotted` comparator, only when the version as sent does not parse, and
+// at most once. Every test is a plain string scan: linear on any input.
+export interface DocumentedStrip {
+  doc: string;
+  // The index where the suffix starts, or -1 when this entry does not apply.
+  at(v: string): number;
+}
+
+const DISTRO_MARK = /ubuntu|deb|el\d|fc\d|pgdg/i;
+
+export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
+  {
+    // Debian, Ubuntu, RHEL, Fedora and PGDG package revision: 1.24.0-1ubuntu1, 1.24.0-1~deb12u1, 8.0.36-1.el9, 16.1-1.pgdg120+1.
+    doc: "distro revision: '-' then a digit, holding ubuntu, deb, el<N>, fc<N> or pgdg",
+    at: (v) => {
+      const i = v.indexOf("-");
+      return i > 0 && /\d/.test(v.charAt(i + 1)) && DISTRO_MARK.test(v.slice(i + 1)) ? i : -1;
+    },
+  },
+  {
+    // Alpine package revision: 1.24.0-r0.
+    doc: "Alpine revision: a final '-r<N>'",
+    at: (v) => {
+      const i = v.lastIndexOf("-");
+      return i > 0 && /^-r\d+$/.test(v.slice(i)) ? i : -1;
+    },
+  },
+  {
+    // Debian backport and pre-release tilde: 1.24.0~bpo12.
+    doc: "Debian tilde suffix: '~' and everything after it",
+    at: (v) => v.indexOf("~"),
+  },
+  {
+    // Debian and Ubuntu security build: 2.4.57+deb12u2, 1.18.0+ubuntu1.
+    doc: "Debian or Ubuntu build: '+deb...' or '+ubuntu...'",
+    at: (v) => {
+      const i = v.indexOf("+");
+      return i > 0 && /^\+(?:deb|ubuntu)/i.test(v.slice(i)) ? i : -1;
+    },
+  },
+  {
+    // Vendor edition: Vault 1.15.0+ent or -ent, GitLab 16.5.1-ee or -ce, MariaDB 10.11.6-MariaDB.
+    doc: "edition: a final '+ent', '-ent', '-ee', '-ce' or '-MariaDB'",
+    at: (v) => {
+      const i = Math.max(v.lastIndexOf("-"), v.lastIndexOf("+"));
+      return i > 0 && /^(?:\+ent|-ent|-ee|-ce|-mariadb)$/i.test(v.slice(i)) ? i : -1;
+    },
+  },
+];
+
+/**
+ * The version a product check uses. The comparator reads the version as sent,
+ * or (dotted only) the version with one documented suffix stripped. Null when
+ * neither parses: the caller reports `invalid_version`. An unknown comparator
+ * name keeps the version; the matcher then answers `unsupported_ecosystem`.
+ */
+export function normalizeProductVersion(version: string, comparatorName: string): { version: string; stripped: boolean } | null {
+  const cmp = comparatorByName(comparatorName);
+  if (!cmp || cmp.valid(version)) return { version, stripped: false };
+  if (comparatorName !== "dotted") return null;
+  for (const s of DOCUMENTED_STRIPS) {
+    const i = s.at(version);
+    if (i <= 0) continue;
+    const out = version.slice(0, i);
+    if (cmp.valid(out)) return { version: out, stripped: true };
+  }
+  return null;
+}
+
 /**
  * Resolve product dependencies to their catalog id (the candidate component
- * "vendor:product") and comparator. Other dependencies pass unchanged. An
- * unknown name is returned in `unknown`. `history` has one entry per resolved
- * catalog id, deduped, in first-seen order.
+ * "vendor:product") and comparator, and validate each version with that
+ * comparator (TCS-140). Other dependencies pass unchanged. An unknown name is
+ * returned in `unknown`; a version the comparator cannot read, even after a
+ * documented strip, is returned in `invalid` as sent, with its comparator. A
+ * stripped dependency carries the stripped `version` and the sent
+ * `version_input`. `history` has one entry per resolved and valid catalog id,
+ * deduped, in first-seen order (TCS-138).
  */
 export async function resolveProducts(
   db: D1Database,
   deps: Dependency[],
-): Promise<{ deps: Dependency[]; unknown: Dependency[]; history: ProductHistory[] }> {
+): Promise<{ deps: Dependency[]; unknown: Dependency[]; invalid: Dependency[]; history: ProductHistory[] }> {
   const aliases = [...new Set(deps.filter((d) => d.ecosystem === PRODUCT_ECOSYSTEM).map((d) => productAlias(d.name)))];
-  if (aliases.length === 0) return { deps, unknown: [], history: [] };
+  if (aliases.length === 0) return { deps, unknown: [], invalid: [], history: [] };
   const { results } = await db
     .prepare(PRODUCT_ALIAS_SQL)
     .bind(JSON.stringify(aliases))
@@ -40,6 +115,7 @@ export async function resolveProducts(
   const byAlias = new Map(results.map((r) => [r.alias, r]));
   const out: Dependency[] = [];
   const unknown: Dependency[] = [];
+  const invalid: Dependency[] = [];
   const history = new Map<string, ProductHistory>();
   for (const d of deps) {
     if (d.ecosystem !== PRODUCT_ECOSYSTEM) {
@@ -51,10 +127,16 @@ export async function resolveProducts(
       unknown.push(d);
       continue;
     }
-    out.push({ ...d, name: row.id, comparator: row.comparator });
+    const v = normalizeProductVersion(d.version, row.comparator);
+    if (!v) {
+      invalid.push({ ...d, comparator: row.comparator });
+      continue;
+    }
+    if (v.stripped) out.push({ ...d, name: row.id, comparator: row.comparator, version: v.version, version_input: d.version });
+    else out.push({ ...d, name: row.id, comparator: row.comparator });
     if (!history.has(row.id)) history.set(row.id, { product: row.id, complete: row.history_complete === 1, since: row.coverage_since ?? null });
   }
-  return { deps: out, unknown, history: [...history.values()] };
+  return { deps: out, unknown, invalid, history: [...history.values()] };
 }
 
 // The one writer of product_catalog.history_complete (TCS-138). The product

@@ -102,6 +102,9 @@ export function matchAdvisory(dep: Dependency, advisory: Advisory): MatchResult 
       : comparatorFor(dep.ecosystem);
   if (!cmp) return { affected: false, skipped: "unsupported_ecosystem" };
   if (!cmp.valid(dep.version)) return { affected: false, skipped: "invalid_version" };
+  // A product advisory with no range (free-text versions, TCS-140) is never
+  // clean: the dependency may be affected. Other ecosystems keep {affected:false}.
+  if (advisory.ecosystem === PRODUCT && advisory.affected.length === 0) return { affected: false, skipped: "check_advisory" };
 
   let invalidRange = false;
   let affected = false;

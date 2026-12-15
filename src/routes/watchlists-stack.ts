@@ -24,7 +24,7 @@ import {
   MATCH_REWIND_SQL,
   dependencyRow,
 } from "../watchlists/dependencies";
-import { StackParseError, parseStackJson, parseStackYaml, type Stack, type StackItem } from "../watchlists/stack";
+import { FALLBACK_STACK_MAX_LINE_CHARS, StackParseError, parseStackJson, parseStackYaml, type Stack, type StackItem } from "../watchlists/stack";
 
 export const STACK_FILE = "tocsin.stack.yml";
 export const STACK_SOURCE = "stack";
@@ -38,7 +38,7 @@ export const STACK_MIN_SEVERITY_SQL = `UPDATE watchlists SET filter_json = json_
 type Ctx = Context<AuthEnv>;
 const answer = (c: Ctx, body: unknown, status: ContentfulStatusCode = 200) => jsonUtf8(c, body, status, { "Cache-Control": "no-store" });
 
-async function readStack(c: Ctx): Promise<Stack> {
+async function readStack(c: Ctx, maxLine: number): Promise<Stack> {
   const type = (c.req.header("Content-Type") ?? "").toLowerCase();
   if (type.startsWith("multipart/form-data")) {
     let form: FormData;
@@ -49,7 +49,7 @@ async function readStack(c: Ctx): Promise<Stack> {
     }
     const v = form.get(STACK_FILE);
     if (v === null) throw new StackParseError(`the form needs one field named ${STACK_FILE}`);
-    return parseStackYaml(typeof v === "string" ? v : await v.text());
+    return parseStackYaml(typeof v === "string" ? v : await v.text(), maxLine);
   }
   if (type.startsWith("application/json")) {
     let body: unknown;
@@ -60,21 +60,30 @@ async function readStack(c: Ctx): Promise<Stack> {
     }
     return parseStackJson(body);
   }
-  if (type.startsWith("application/yaml") || type.startsWith("text/")) return parseStackYaml(await c.req.text());
+  if (type.startsWith("application/yaml") || type.startsWith("text/")) return parseStackYaml(await c.req.text(), maxLine);
   throw new StackParseError("send JSON { items, os? } or a tocsin.stack.yml upload");
 }
 
 // "debian 12" -> Debian:12 packages; any other OS is out of scope (TCS-38 covers
-// Debian and Alpine only), so its lines come back unresolved, never clean.
-function osDependencies(os: Stack["os"]): { deps: Dependency[]; unresolved: StackItem[] } {
-  if (!os) return { deps: [], unresolved: [] };
+// Debian and Alpine only), so its lines come back unresolved, never clean. A
+// line the parser skips (not a package line, a dpkg -l binary name) is
+// unresolved with the parser's reason and goes to runCheck as a skip (TCS-140).
+type OsUnresolved = StackItem & { reason?: string };
+function osDependencies(os: Stack["os"]): { deps: Dependency[]; unresolved: OsUnresolved[]; skipped: object[] } {
+  if (!os) return { deps: [], unresolved: [], skipped: [] };
   const [name, ...rest] = os.release.trim().split(/\s+/);
   const osName = name?.toLowerCase() as OsName;
   if (!OS_NAMES.includes(osName) || rest.length === 0) {
-    return { deps: [], unresolved: os.packages.map((p) => ({ product: `os:${os.release}`, version: p })) };
+    return { deps: [], unresolved: os.packages.map((p) => ({ product: `os:${os.release}`, version: p })), skipped: [] };
   }
   try {
-    return { deps: parseOsPackages(osName, rest.join(" "), os.packages.join("\n")).dependencies, unresolved: [] };
+    const parsed = parseOsPackages(osName, rest.join(" "), os.packages.join("\n"));
+    return {
+      deps: parsed.dependencies,
+      unresolved: parsed.skipped.map((s) => ({ product: `os:${os.release}`, version: s.raw, reason: s.reason })),
+      // Same shape as POST /v1/check gives an os_packages skip (src/routes/check.ts).
+      skipped: parsed.skipped.map((s) => ({ file: "os_packages", ...s })),
+    };
   } catch (err) {
     if (err instanceof LockfileParseError) throw new StackParseError(err.message);
     throw err;
@@ -84,13 +93,17 @@ function osDependencies(os: Stack["os"]): { deps: Dependency[]; unresolved: Stac
 export async function stackUpload(c: Ctx): Promise<Response> {
   const id = c.req.param("id")!;
   const { id: keyId, limits } = c.var.apiKey;
-  const owned = await c.env.DB.prepare("SELECT 1 AS x FROM watchlists WHERE id = ? AND key_id = ?").bind(id, keyId).first();
+  const [owned, maxLineRaw] = await Promise.all([
+    c.env.DB.prepare("SELECT 1 AS x FROM watchlists WHERE id = ? AND key_id = ?").bind(id, keyId).first(),
+    getSettingInt(c.env.DB, "watchlists.stack_max_line_chars", FALLBACK_STACK_MAX_LINE_CHARS),
+  ]);
   if (!owned) return answer(c, { error: "not found" }, 404);
+  const maxLine = maxLineRaw > 0 ? maxLineRaw : FALLBACK_STACK_MAX_LINE_CHARS;
 
   let stack: Stack;
   let os: ReturnType<typeof osDependencies>;
   try {
-    stack = await readStack(c);
+    stack = await readStack(c, maxLine);
     os = osDependencies(stack.os);
   } catch (err) {
     if (err instanceof StackParseError) return answer(c, { error: err.message }, 400);
@@ -106,13 +119,19 @@ export async function stackUpload(c: Ctx): Promise<Response> {
 
   const products: Dependency[] = stack.items.map((i) => ({ ecosystem: PRODUCT_ECOSYSTEM, name: i.product, version: i.version }));
   const resolved = await resolveProducts(c.env.DB, products);
-  const unresolved: StackItem[] = [...resolved.unknown.map((d) => ({ product: d.name, version: d.version })), ...os.unresolved];
+  // A version the catalog comparator cannot read is unresolved and not stored,
+  // as an unknown product (TCS-140). A stripped version is stored stripped.
+  const unresolved: Array<StackItem & { reason?: string }> = [
+    ...resolved.unknown.map((d) => ({ product: d.name, version: d.version })),
+    ...resolved.invalid.map((d) => ({ product: d.name, version: d.version, reason: "invalid_version" })),
+    ...os.unresolved,
+  ];
   // Stored by catalog id, so an alias rename never orphans a row.
   const deps = [...resolved.deps.map(({ ecosystem, name, version }) => ({ ecosystem, name, version })), ...os.deps];
   if (deps.length === 0) return answer(c, { error: "no known product in the stack", unresolved }, 400);
 
   const [result, chunkRaw] = await Promise.all([
-    runCheck(c.env.DB, deps, []),
+    runCheck(c.env.DB, deps, os.skipped),
     getSettingInt(c.env.DB, "webhooks.dependency_insert_chunk", FALLBACK_DEPENDENCY_INSERT_CHUNK),
   ]);
   const chunk = chunkRaw > 0 ? chunkRaw : FALLBACK_DEPENDENCY_INSERT_CHUNK;
