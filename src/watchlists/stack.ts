@@ -32,8 +32,38 @@ const unquote = (v: string): string => {
 
 const isNonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
-/** Read a stack from tocsin.stack.yml text. Throws StackParseError on any other shape. */
-export function parseStackYaml(text: string): Stack {
+// Longest line the YAML reader takes (TCS-140). The live value is the settings
+// row watchlists.stack_max_line_chars (seeded by migration 0048); this is the
+// documented code fallback when the row is missing or not an integer.
+export const FALLBACK_STACK_MAX_LINE_CHARS = 1000;
+
+// A space or a tab before "#" starts a comment; a "#" inside a value ("1.2#3")
+// does not. indexOf and trimEnd are linear, a /\s+#.*$/ regex is not.
+export function stripComment(raw: string): string {
+  const sp = raw.indexOf(" #");
+  const tab = raw.indexOf("\t#");
+  const cut = sp === -1 ? tab : tab === -1 ? sp : Math.min(sp, tab);
+  return (cut === -1 ? raw : raw.slice(0, cut)).trimEnd();
+}
+
+// Refuse the first line longer than maxLine (a "\r" before the "\n" is not counted).
+function checkLineLength(text: string, maxLine: number): void {
+  let start = 0;
+  for (let n = 1; start <= text.length; n++) {
+    let end = text.indexOf("\n", start);
+    if (end === -1) end = text.length;
+    const len = end - start - (end > start && text[end - 1] === "\r" ? 1 : 0);
+    if (len > maxLine) throw new StackParseError(`line ${n} is over ${maxLine} characters`);
+    start = end + 1;
+  }
+}
+
+/**
+ * Read a stack from tocsin.stack.yml text. Throws StackParseError on any other
+ * shape, and on a line longer than maxLine characters.
+ */
+export function parseStackYaml(text: string, maxLine: number): Stack {
+  checkLineLength(text, maxLine);
   const items: StackItem[] = [];
   let os: { release?: string; packages: string[] } | undefined;
   let section: "items" | "os" | "packages" | null = null;
@@ -47,7 +77,7 @@ export function parseStackYaml(text: string): Stack {
   const lines = text.split(/\r?\n/);
   lines.forEach((raw, i) => {
     const n = i + 1;
-    const line = raw.replace(/\s+#.*$/, "").replace(/\s+$/, "");
+    const line = stripComment(raw);
     if (line.trim() === "" || line.trim().startsWith("#")) return;
     const indent = line.length - line.trimStart().length;
     const body = line.trim();

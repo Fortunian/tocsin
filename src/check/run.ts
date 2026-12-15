@@ -28,6 +28,10 @@ export interface AffectedItem {
   fixed_in: string | null;
   action: string;
   url: string;
+  // TCS-140: the advisory gives no readable range, so the dependency may be affected.
+  may_affect?: true;
+  // TCS-140: a product advisory with severity unknown; a list min_severity does not drop it.
+  unscored?: true;
 }
 
 export interface CheckResult {
@@ -54,6 +58,9 @@ export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped:
   // Product names resolve to their catalog id first (TCS-124): one indexed read.
   const products = await resolveProducts(db, deps);
   for (const dep of products.unknown) skipped.push({ dependency: dep, reason: "unknown_product" });
+  // A version the catalog comparator cannot read is never clean (TCS-140),
+  // whether or not a candidate advisory exists.
+  for (const dep of products.invalid) skipped.push({ dependency: dep, reason: "invalid_version" });
   for (const dep of products.deps) {
     if (dep.ecosystem === PRODUCT_ECOSYSTEM || supportsEcosystem(dep.ecosystem)) checkedDeps.push(dep);
     else skipped.push({ dependency: dep, reason: "unsupported_ecosystem" });

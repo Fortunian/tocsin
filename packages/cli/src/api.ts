@@ -43,12 +43,20 @@ export class Api {
     });
   }
 
-  /** POST /v1/check with JSON dependencies (TCS-125: product items). */
-  checkDependencies(dependencies: { ecosystem: string; name: string; version: string }[]): Promise<ApiResult> {
+  /**
+   * POST /v1/check with JSON dependencies (TCS-125: product items). `os` adds an
+   * OS package list (TCS-140): runtimes.<debian|alpine> is its release and
+   * os_packages its lines.
+   */
+  checkDependencies(
+    dependencies: { ecosystem: string; name: string; version: string }[],
+    os?: { name: "debian" | "alpine"; release: string; packages: string[] },
+  ): Promise<ApiResult> {
+    const body = os ? { dependencies, runtimes: { [os.name]: os.release }, os_packages: os.packages.join("\n") } : { dependencies };
     return this.send(`${this.base}/v1/check`, {
       method: "POST",
       headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ dependencies }),
+      body: JSON.stringify(body),
     });
   }
 
@@ -61,12 +69,12 @@ export class Api {
     });
   }
 
-  /** POST /v1/watchlists/:id/stack: replaces the list's dependency set with the stack items. */
-  uploadStack(id: string, items: { product: string; version: string }[]): Promise<ApiResult> {
+  /** POST /v1/watchlists/:id/stack: replaces the list's dependency set with the stack items and its os section (TCS-140). */
+  uploadStack(id: string, items: { product: string; version: string }[], os?: { release: string; packages: string[] }): Promise<ApiResult> {
     return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}/stack`, {
       method: "POST",
       headers: this.headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ items }),
+      body: JSON.stringify(os ? { items, os } : { items }),
     });
   }
 

@@ -162,7 +162,12 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
     const productDeps: Dependency[] = [];
     for (const { deps } of pairs.values()) for (const d of deps) if (d.dep_ecosystem === PRODUCT_ECOSYSTEM) productDeps.push({ ecosystem: d.dep_ecosystem, name: d.dep_name, version: d.version });
     const comparators = new Map<string, string>();
-    if (productDeps.length > 0) for (const r of (await resolveProducts(env.DB, productDeps)).deps) if (r.comparator) comparators.set(r.name, r.comparator);
+    if (productDeps.length > 0) {
+      // A stored version the comparator cannot read keeps its comparator, so
+      // the matcher answers invalid_version for it, as before TCS-140.
+      const res = await resolveProducts(env.DB, productDeps);
+      for (const r of [...res.deps, ...res.invalid]) if (r.comparator) comparators.set(r.name, r.comparator);
+    }
     const filters = new Map<string, WatchlistFilter>();
     for (const { a, listId, deps } of pairs.values()) {
       const doc = docs.get(a.id);
@@ -175,6 +180,8 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
         const view = d.ecosystem === GO_RUNTIME && isGoToolchainAdvisory(doc) ? goRuntimeView(doc) : doc;
         const r = matchAdvisory(dep, view);
         if (r.affected) affected.push(affectedItem(dep, view, r));
+        // A product advisory with no readable range (TCS-140): delivered as "may affect you".
+        else if (r.skipped === "check_advisory") affected.push({ ...affectedItem(dep, view, r), may_affect: true });
       }
       if (affected.length === 0) continue;
       let filter = filters.get(listId);
@@ -182,7 +189,12 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
         filter = JSON.parse(deps[0].filter_json) as WatchlistFilter;
         filters.set(listId, filter);
       }
-      if (!filterAccepts(filter, a)) continue;
+      // A product advisory with no score (TCS-140): only stack uploads store
+      // product dependencies, so a stack list lets it pass min_severity and
+      // each item is marked unscored. Every other advisory keeps the full filter.
+      const unscored = a.ecosystem === PRODUCT_ECOSYSTEM && a.severity_label === "unknown";
+      if (!filterAccepts(unscored ? { ...filter, min_severity: null } : filter, a)) continue;
+      if (unscored) for (const item of affected) item.unscored = true;
       const anchor = Date.parse(deps[0].dependencies_at ?? "");
       const cutoff = new Date((Number.isNaN(anchor) ? now.getTime() : anchor) - maxAgeDays * 86_400_000).toISOString();
       items.push([listId, a.id, a.cursor, isAged(a, cutoff) ? "skipped" : "pending", JSON.stringify(affected)]);

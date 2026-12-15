@@ -3,13 +3,15 @@
 // a range on the product_aliases primary key, then the product_catalog
 // primary key. Enabled products only, one row per product, at most
 // settings.products.search_page_cap rows (1..100, CLAUDE.md rule 8). ETag
-// over the answer, 304 on If-None-Match.
+// over the answer, 304 on If-None-Match. Per-IP rate limit (TCS-140): the
+// feed budget settings.feed.anon_rate_per_minute, shared with /v1/events.
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { ifNoneMatchHits } from "../feed/etag";
 import { jsonUtf8 } from "../lib/http";
 import { getSettingInt } from "../lib/settings";
 import { productAlias } from "../check/product";
+import { rateLimit } from "../middleware/ratelimit";
 
 // Code fallback only. The live value is settings.products.search_page_cap
 // (migrations/0041_stack_watch.sql).
@@ -26,6 +28,8 @@ export const PRODUCT_SEARCH_SQL = `SELECT c.id AS id, c.display_name AS display_
   GROUP BY c.id ORDER BY c.id LIMIT ?2`;
 
 const products = new Hono<{ Bindings: Env }>();
+
+products.use("*", rateLimit);
 
 products.get("/", async (c) => {
   const q = productAlias(c.req.query("q") ?? "");

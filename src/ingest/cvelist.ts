@@ -16,6 +16,12 @@
 //     unaffected "at"}; each later unaffected "at" on another branch (another
 //     prefix before its last dot) adds {introduced: <branch>.0, fixed: at}
 //   version alone               -> {introduced: version, last_affected: version}
+//   version text ">= A, < B"    -> {introduced: A, fixed: B} (TCS-140; also
+//     ">= A, <= B", "< B", "<= B", "= A"; any other text is not a range)
+// defaultStatus "affected" (TCS-140): every version is affected except the
+// "unaffected" entries, so the ranges are the gaps between them. Each
+// unaffected entry is [version, lessThan); lessThan "*" has no end and "X.*"
+// ends at the next branch of X (2.426.* -> 2.427).
 // A product entry with a version string that is not a version (free text)
 // is stored with no range and a "check the advisory" action, plus a warning.
 //
@@ -29,6 +35,7 @@ import { posIntConfig, urlConfig } from "./config";
 import { d1RetryConfig, withD1Retry, type D1RetryOptions } from "./d1-retry";
 import type { AdvisoryInput, IngestContext, Ingester, RunResult } from "./types";
 import { upsertAdvisory } from "./upsert";
+import { compareDotted, parseDotted } from "../check/match/dotted";
 import { labelFromScore } from "../schema/severity";
 import type { AffectedRange, SeverityLabel } from "../schema/advisory";
 
@@ -64,6 +71,7 @@ interface CveVersion {
 }
 
 export interface CveAffected {
+  defaultStatus?: string;
   vendor?: string;
   product?: string;
   cpes?: string[];
@@ -106,13 +114,71 @@ export function keysOf(a: CveAffected): string[] {
 
 const branch = (v: string) => v.slice(0, Math.max(v.lastIndexOf("."), 0));
 
+// The CVE 5 text form of one range (CVE-2024-31449 ">= 7.0.0, < 7.2.6",
+// CVE-2024-24557 " < 24.0.9"). Any other text gives null.
+const TEXT_RANGE = /^\s*(>=|<=|<|=)?\s*([0-9][0-9A-Za-z.+_~-]*)(?:\s*,\s*(<=|<)\s*([0-9][0-9A-Za-z.+_~-]*))?\s*$/;
+
+function textRange(text: string): AffectedRange | null {
+  const m = TEXT_RANGE.exec(text);
+  if (!m) return null;
+  const [, op, a, op2, b] = m;
+  if (b !== undefined) {
+    if (op !== ">=") return null;
+    return op2 === "<" ? { introduced: a, fixed: b } : { introduced: a, last_affected: b };
+  }
+  if (op === "<") return { introduced: "0", fixed: a };
+  if (op === "<=") return { introduced: "0", last_affected: a };
+  if (op === undefined || op === "=") return { introduced: a, last_affected: a };
+  return null;
+}
+
+// "X.*" -> the first version of the next branch (2.426.* -> 2.427), or null.
+function nextBranch(pattern: string): string | null {
+  const base = pattern.slice(0, -2);
+  const p = parseDotted(base);
+  if (!p || !/^\d+(?:\.\d+)*$/.test(base)) return null;
+  p.parts[p.parts.length - 1] += 1;
+  return p.parts.join(".");
+}
+
+// defaultStatus "affected": the gaps between the unaffected entries, or null
+// when one of them is not a [version, lessThan) pair the dotted rules read.
+function gapsOf(versions: CveVersion[]): AffectedRange[] | null {
+  const spans: { lo: string; hi: string | null }[] = [];
+  for (const v of versions) {
+    if (v.status !== "unaffected") continue;
+    const lo = v.version ?? "";
+    if (v.lessThanOrEqual !== undefined || v.lessThan === undefined || v.changes !== undefined || !parseDotted(lo)) return null;
+    const hi = v.lessThan === "*" ? null : v.lessThan.endsWith(".*") ? nextBranch(v.lessThan) : v.lessThan;
+    if (hi !== null && !parseDotted(hi)) return null;
+    if (v.lessThan !== "*" && hi === null) return null;
+    spans.push({ lo, hi });
+  }
+  spans.sort((x, y) => compareDotted(x.lo, y.lo));
+  const out: AffectedRange[] = [];
+  let start: string | null = "0";
+  for (const { lo, hi } of spans) {
+    if (start === null) break;
+    if (compareDotted(lo, start) > 0) out.push({ introduced: start, fixed: lo });
+    if (hi === null) start = null;
+    else if (compareDotted(hi, start) > 0) start = hi;
+  }
+  if (start !== null) out.push({ introduced: start });
+  return out;
+}
+
 // The ranges of one affected entry, or null when a version string is free text.
-export function rangesOf(versions: CveVersion[]): AffectedRange[] | null {
+export function rangesOf(versions: CveVersion[], defaultStatus?: string): AffectedRange[] | null {
   const out: AffectedRange[] = [];
   for (const v of versions) {
     if (v.status !== "affected") continue;
     const start = v.version ?? "";
-    if (!VERSION.test(start)) return null;
+    if (!VERSION.test(start)) {
+      const r = v.lessThan === undefined && v.lessThanOrEqual === undefined ? textRange(start) : null;
+      if (r === null) return null;
+      out.push(r);
+      continue;
+    }
     if (v.lessThanOrEqual !== undefined) {
       if (!VERSION.test(v.lessThanOrEqual)) return null;
       out.push({ introduced: start, last_affected: v.lessThanOrEqual });
@@ -131,7 +197,9 @@ export function rangesOf(versions: CveVersion[]): AffectedRange[] | null {
       out.push({ introduced: start, last_affected: start });
     }
   }
-  return out;
+  if (defaultStatus !== "affected") return out;
+  const gaps = gapsOf(versions);
+  return gaps === null ? null : [...gaps, ...out];
 }
 
 function line(s: string): string {
@@ -139,19 +207,31 @@ function line(s: string): string {
   return one.length > MAX_LINE ? `${one.slice(0, MAX_LINE - 3)}...` : one;
 }
 
-function severityOf(cna: Record<string, unknown>): { score?: number; label: SeverityLabel } {
-  const metrics = Array.isArray(cna.metrics) ? (cna.metrics as Record<string, { baseScore?: unknown }>[]) : [];
-  for (const kind of ["cvssV4_0", "cvssV3_1", "cvssV3_0"]) {
-    for (const m of metrics) {
-      const s = m[kind]?.baseScore;
-      if (typeof s === "number" && s >= 0 && s <= 10) return { score: s, label: labelFromScore(s) };
+function scoreOf(container: Record<string, unknown> | undefined, kind: string): number | undefined {
+  const metrics = Array.isArray(container?.metrics) ? (container.metrics as Record<string, { baseScore?: unknown }>[]) : [];
+  for (const m of metrics) {
+    const s = m?.[kind]?.baseScore;
+    if (typeof s === "number" && s >= 0 && s <= 10) return s;
+  }
+  return undefined;
+}
+
+// The CNA score first (cvssV4_0, cvssV3_1, cvssV3_0). If the CNA has none,
+// the ADP containers (CISA-ADP, NVD) in record order, same metric order
+// (TCS-140). An `other` metric (SSVC) is not a score.
+function severityOf(cna: Record<string, unknown>, adp: unknown): { score?: number; label: SeverityLabel } {
+  const containers = [cna, ...(Array.isArray(adp) ? (adp as Record<string, unknown>[]) : [])];
+  for (const c of containers) {
+    for (const kind of ["cvssV4_0", "cvssV3_1", "cvssV3_0"]) {
+      const s = scoreOf(c, kind);
+      if (s !== undefined) return { score: s, label: labelFromScore(s) };
     }
   }
   return { label: "unknown" };
 }
 
 export function docsOf(record: unknown, resolved: Map<string, string>, warnings: string[]): { doc: AdvisoryInput; sourceId: string }[] {
-  const r = record as { cveMetadata?: Record<string, unknown>; containers?: { cna?: Record<string, unknown> } } | null;
+  const r = record as { cveMetadata?: Record<string, unknown>; containers?: { cna?: Record<string, unknown>; adp?: unknown } } | null;
   const meta = r?.cveMetadata ?? {};
   const cna = r?.containers?.cna;
   const cve = meta.cveId;
@@ -168,7 +248,7 @@ export function docsOf(record: unknown, resolved: Map<string, string>, warnings:
   for (const a of (Array.isArray(cna.affected) ? cna.affected : []) as CveAffected[]) {
     const id = keysOf(a).map((k) => resolved.get(k)).find((x) => x !== undefined);
     if (!id) continue;
-    const ranges = rangesOf(Array.isArray(a.versions) ? a.versions : []);
+    const ranges = rangesOf(Array.isArray(a.versions) ? a.versions : [], a.defaultStatus);
     const prev = byProduct.get(id);
     byProduct.set(id, prev === null || ranges === null ? null : [...(prev ?? []), ...ranges]);
   }
@@ -192,7 +272,7 @@ export function docsOf(record: unknown, resolved: Map<string, string>, warnings:
         component: product,
         affected,
         fixed_versions: fixed,
-        severity: severityOf(cna),
+        severity: severityOf(cna, r?.containers?.adp),
         exploited: false,
         published_at: published,
         modified_at: modified,
