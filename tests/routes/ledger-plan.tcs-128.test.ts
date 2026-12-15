@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { ledgerQueries } from "../../src/ingest/csaf";
+import { CSAF_RESOLVE_SQL, ledgerQueries } from "../../src/ingest/csaf";
+import { UPSERT_SQL } from "../../src/ingest/upsert";
 import { LEDGER_TABLES, ledgerSql } from "../../src/ingest/ledgers";
 
 // TCS-128: the vendor ledgers are registered and every hot query uses an index at seeded volume.
@@ -34,4 +35,26 @@ describe("vendor ledger tables", () => {
       expect(status).toContain(`idx_${t}_state_next`);
     });
   }
+
+  it("alias resolve uses the product_aliases primary key and the catalog primary key", async () => {
+    const p = await plan(CSAF_RESOLVE_SQL, JSON.stringify(["fortios", "cisco asa", "pan-os"]));
+    expect(p).not.toMatch(/SCAN (a|product_aliases|c|product_catalog)(?! USING)/);
+    expect(p).toMatch(/SEARCH (a|product_aliases) USING (INDEX sqlite_autoindex|PRIMARY KEY)/);
+  });
+
+  it("cross-source merge read seeks by cve_primary on 130,000 seeded advisories", async () => {
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130000) INSERT INTO advisories (id, cve_primary, ecosystem, component, published_at, modified_at, doc_json) SELECT 'TCS128-' || i, 'CVE-2099-' || i, 'product', 'fortinet:fortios', '2026-01-01', '2026-01-01', '{}' FROM n",
+    ).run();
+    await env.DB.prepare("ANALYZE").run();
+    const p = await plan(
+      UPSERT_SQL.findByCve,
+      "CVE-2099-5",
+      "vendor-fortinet",
+      "product",
+      "fortinet:fortios",
+    );
+    expect(p).toMatch(/SEARCH a USING INDEX/);
+    expect(p).not.toMatch(/SCAN a(?! USING)/);
+  });
 });
