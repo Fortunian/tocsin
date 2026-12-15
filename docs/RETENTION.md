@@ -56,7 +56,7 @@ One row per (watch list, advisory) that webhook delivery found (TCS-11). The pri
 
 ## send_counters
 
-The mail send caps of `POST /v1/keys` and `POST /v1/keys/rotate` (TCS-83). One row per window: `ip:<ip>:<hour>` (read against `keys.ip_sends_per_hour`), `em:<sha256 of the email>:<hour>` (`keys.email_sends_per_hour`) and `day:<YYYY-MM-DD>` (`mail.daily_send_cap`). `n` is the mails reserved in the window; a failed send gives its slot back. A row is only useful while its window is open, at most one UTC day. It grows with every caller of the key routes. A daily cron (`41 4 * * *`, `src/cron/send-counters-retention.ts`) deletes rows whose `created_at` is older than `retention.send_counters_days` (default 2), at most `retention.send_counters_batch` rows per run (default 5000); the rest wait for the next run. When `retention.send_counters_dry_run` is not `0`, the run counts what it would delete and deletes nothing. A row is a rate counter, not money or history, so it is deleted, not archived.
+The mail send caps of `POST /v1/keys` and `POST /v1/keys/rotate` (TCS-83). One row per window: `ip:<ip>:<hour>` (read against `keys.ip_sends_per_hour`), `em:<sha256 of the email>:<hour>` (`keys.email_sends_per_hour`) and `day:<YYYY-MM-DD>` (`mail.daily_send_cap`), plus `alert:<key id>:<YYYY-MM-DD>` (`mail.alerts_per_key_per_day`, TCS-126 alert mails; they also count in `day:`). `n` is the mails reserved in the window; a failed send gives its slot back. A row is only useful while its window is open, at most one UTC day. It grows with every caller of the key routes. A daily cron (`41 4 * * *`, `src/cron/send-counters-retention.ts`) deletes rows whose `created_at` is older than `retention.send_counters_days` (default 2), at most `retention.send_counters_batch` rows per run (default 5000); the rest wait for the next run. When `retention.send_counters_dry_run` is not `0`, the run counts what it would delete and deletes nothing. A row is a rate counter, not money or history, so it is deleted, not archived.
 
 ## KV `retention:send_counters:last` (CURSORS namespace)
 
@@ -85,6 +85,10 @@ One key: the audit record of the last `deliveries` retention run, `{ran_at, cuto
 ## KV `webhooks:enqueue:after` (CURSORS namespace)
 
 One key: the last watch list id one enqueue run reached when it hit `webhooks.enqueue_max_lists`, or empty. The next run starts after it, so no list waits forever behind the cap. It is overwritten in place and does not grow. Losing it only restarts the rotation at the first list. No delete job.
+
+## KV `email:enqueue:after` (CURSORS namespace)
+
+The same rotation cursor as `webhooks:enqueue:after`, for email watch lists (TCS-126). It is overwritten in place and does not grow. No delete job.
 
 ## plans
 

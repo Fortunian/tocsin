@@ -48,14 +48,14 @@ export const MATCH_CURSOR_SQL = `SELECT cursor, version FROM match_cursors WHERE
 export const DEPENDENCY_WINDOW_SQL = `SELECT id, cursor, ecosystem, component, severity_label, exploited, published_at, exploited_at
   FROM advisories WHERE cursor > ? ORDER BY cursor LIMIT ?`;
 
-// Pass, step 2: the stored dependencies of webhook lists under a chunk of
-// [ecosystem, name] keys (one JSON parameter). idx_watchlist_dependencies_ecosystem_name,
-// then the watchlists primary key.
+// Pass, step 2: the stored dependencies of webhook and email lists (TCS-126)
+// under a chunk of [ecosystem, name] keys (one JSON parameter).
+// idx_watchlist_dependencies_ecosystem_name, then the watchlists primary key.
 export const DEPENDENCY_MATCH_SQL = `SELECT d.watchlist_id, d.ecosystem, d.name, d.dep_ecosystem, d.dep_name, d.version,
-  w.filter_json, w.dependencies_cursor, w.dependencies_at
+  w.filter_json, w.dependencies_cursor, w.dependencies_at, w.delivery
   FROM watchlist_dependencies d JOIN watchlists w ON w.id = d.watchlist_id
   WHERE (d.ecosystem, d.name) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
-    AND w.delivery = 'webhook'`;
+    AND w.delivery IN ('webhook', 'email')`;
 
 // Pass, step 3: doc_json of the advisories with a candidate pair. Primary key.
 export const DEPENDENCY_DOCS_SQL = "SELECT id, doc_json FROM advisories WHERE id IN (SELECT value FROM json_each(?))";

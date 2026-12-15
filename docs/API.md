@@ -22,12 +22,14 @@ Base URL: `https://tocsin.sh`. Every answer is JSON in UTF-8 unless this page sa
 | `POST /v1/watchlists`, `GET /v1/watchlists`, `DELETE /v1/watchlists/{id}` | Create, list and delete your watch lists. Needs an API key. |
 | `GET /v1/watchlists/{id}` | One watch list with its filter, its webhook delivery health and its stored dependency count. Needs an API key. |
 | `POST /v1/watchlists/{id}/lockfile` | Stores the dependency set of a watch list from lockfiles (the same bodies as `POST /v1/check`) and answers the check result. Needs an API key. See [Watch a lockfile](#watch-a-lockfile). |
-| `PATCH /v1/watchlists/{id}` | Sets how a watch list is delivered: `poll` or `webhook`. Needs an API key. |
+| `PATCH /v1/watchlists/{id}` | Sets how a watch list is delivered: `poll`, `webhook` or `email`. Needs an API key. |
 | `POST /v1/watchlists/{id}/resume` | Starts webhook delivery again on a paused watch list. Needs an API key. |
 | `GET /v1/watchlists/{id}/events` | New events on one watch list, from its stored cursor. Needs an API key. |
 | `GET /v1/watchlists/{id}/deliveries` | The 100 newest webhook deliveries of one watch list, with status. Needs an API key. |
 | `GET /badge/{owner}/{repo}.svg` | The README badge of one public repository, from the last result its GitHub Action reported. See [README badge](#readme-badge). |
 | `POST /v1/action/report` | The GitHub Action reports its result for the badge. Auth is the workflow run's GitHub OIDC token, not an API key. |
+| `GET /v1/unsubscribe?token=...` | The unsubscribe link of an alert mail. An HTML page with one button. It changes nothing. See [Email delivery](#email-delivery). |
+| `POST /v1/unsubscribe` | Spends nothing and sets the mailed watch list to `poll`. Form body `token=...` (the button). |
 | `GET /v1/status` | Each enabled source with `last_run_at`, `last_ok_at` and `last_error`, plus the newest feed `cursor` and the state of the X posts (`social`). |
 | `GET /.well-known/tocsin.json` | The discovery document: every endpoint URL and the MCP URL. |
 | `GET /llms.txt` | A plain-text guide for agents. |
@@ -193,6 +195,19 @@ Upload your lockfiles once and get a webhook when a new advisory affects one of 
 The stored set does not change `GET /v1/watchlists/{id}/events`: a polled list still reads its filter. The free plan stores up to 2,000 dependencies per list (the plan row's `max_watch_dependencies`). Over it, the answer is 413 `{"error": "dependency limit reached", "max_watch_dependencies": 2000, "dependencies": <count>}` and nothing is stored. The body cap is the `/v1/check` cap (2 MB, `check.max_body_bytes`). A list that is not yours answers 404. `DELETE /v1/watchlists/{id}` deletes the stored set with the list.
 
 From a project directory, `npx tocsin watch --upload` uploads the lockfiles there to your key's watch list named `default` and makes that list (polled) when it does not exist. Set it to webhook delivery with `PATCH /v1/watchlists/{id}`. `npx tocsin watch` then prints `watching N dependencies, last delivery at ...` before it polls.
+
+## Email delivery
+
+A watch list can mail its alerts instead of a POST. Email alerts are free.
+
+- Set it with `PATCH /v1/watchlists/{id}` and `{"delivery": "email"}`, or on create with `"delivery": "email"`. `npx tocsin watch --email` does this for the default list.
+- The recipient is always the confirmed email of the API key that owns the list. No other address is accepted.
+- After each cron tick, all due matches of one list go in ONE plain-text mail. The subject gives the count and the worst severity. Each advisory has one block: product or package, your version, fixed version, severity, exploited, source link.
+- Each (list, advisory) pair is mailed at most once. A failed send goes back to pending and is retried on the webhook backoff (1 minute, 5 minutes, 30 minutes, 2 hours, 12 hours); after the last step the row is `failed`.
+- One key gets at most 20 alert mails per UTC day (the settings row `mail.alerts_per_key_per_day`). Alert mails also count against the shared `mail.daily_send_cap` of `POST /v1/keys`. A capped mail waits for the next UTC day; nothing is lost.
+- One mail holds at most 100 advisories (`mail.alerts_max_items`); the rest follow in the next tick's mail. One tick mails at most 200 lists (`mail.alerts_lists_per_tick`).
+- `webhooks.enqueue_max_lists` applies per mode: one enqueue run reads up to that many webhook lists, then up to that many email lists.
+- Every alert mail has an unsubscribe link. `GET /v1/unsubscribe?token=...` shows a confirm page and writes nothing. Its button POSTs to `/v1/unsubscribe` and sets the list to `poll`.
 
 ## Webhook delivery
 

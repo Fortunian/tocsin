@@ -6,6 +6,8 @@ One-time operator steps for a production deploy. Do them once per account and do
 
 `POST /v1/keys` and `POST /v1/keys/rotate` mail a confirm link through Resend (`src/mail/resend.ts`, selected in `src/mail/send.ts` by the settings row `mail.provider`, seed `resend` since migration 0031). Until the secret `RESEND_API_KEY` is set, both routes log `mail_not_configured`, answer 503 and mail nothing.
 
+Alert mails of email watch lists (TCS-126) use the same seam and secret. They share the `day:<YYYY-MM-DD>` window of `mail.daily_send_cap` with `POST /v1/keys`, and each key also has its own `mail.alerts_per_key_per_day` window (default 20). Without `RESEND_API_KEY` or `WEBHOOK_KEK` the mail pass logs `mail_alerts_not_configured` once per tick and claims nothing. `webhooks.enqueue_max_lists` applies per mode: the webhook pass, then the email pass. A crash between a send and its `delivered` write can mail one duplicate after the lease (`mail.alerts_lease_seconds`), inside the caps.
+
 Resend signs each mail with the DKIM key of the verified domain. The seam sends Resend no DKIM fields, and the route writes no unsigned-mail warning for it.
 
 ### DNS state of tocsin.sh

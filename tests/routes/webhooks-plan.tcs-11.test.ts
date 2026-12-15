@@ -91,7 +91,7 @@ describe("webhook delivery and the plans.webhooks gate", () => {
     const { key } = await newKey();
     const bad = [
       { name: "a", delivery: "webhook", webhook_url: "http://hooks.example.test/x" },
-      { name: "a", delivery: "email" },
+      { name: "a", delivery: "sms" },
       { name: "a", delivery: "Webhook", webhook_url: URL_OK },
       { name: "a", delivery: "webhook" },
       { name: "a", delivery: "webhook", webhook_url: "https://user:pw@hooks.example.test/x" },
@@ -104,7 +104,7 @@ describe("webhook delivery and the plans.webhooks gate", () => {
       expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(400);
     }
     const id = await createPoll(key);
-    expect((await call("PATCH", `/v1/watchlists/${id}`, { key, body: { delivery: "email" } })).status).toBe(400);
+    expect((await call("PATCH", `/v1/watchlists/${id}`, { key, body: { delivery: "sms" } })).status).toBe(400);
     expect(await row(id)).toEqual({ delivery: "poll", webhook_url: null, webhook_secret: null });
   });
 
