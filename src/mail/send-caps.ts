@@ -69,3 +69,55 @@ export async function refundSend(db: D1Database, w: SendWindows): Promise<void> 
     logError({ err: errText(err), step: "refund" });
   }
 }
+
+// TCS-126: the two windows of one alert mail. key = 'alert:<key_id>:<day>'
+// (cap settings.mail.alerts_per_key_per_day), day = 'day:<day>', the same day
+// window as POST /v1/keys (cap settings.mail.daily_send_cap). Both rows move by
+// 1 in one D1 batch, or neither moves.
+export interface AlertWindows {
+  key: string;
+  day: string;
+}
+
+export interface AlertCaps {
+  key: number;
+  day: number;
+}
+
+export type AlertReserveResult = { reserved: true } | { reserved: false; keyFull: boolean; dayFull: boolean };
+
+const ALERT_INSERT_SQL =
+  "INSERT INTO send_counters (window_key, n, created_at) VALUES (?1, 0, ?3), (?2, 0, ?3) ON CONFLICT(window_key) DO NOTHING";
+const ALERT_UPDATE_SQL = `WITH over AS MATERIALIZED (
+  SELECT COUNT(*) AS c FROM send_counters
+  WHERE (window_key = ?1 AND n >= ?4) OR (window_key = ?2 AND n >= ?5))
+UPDATE send_counters SET n = n + 1
+WHERE window_key IN (?1, ?2) AND (SELECT c FROM over) = 0
+RETURNING window_key, n`;
+const ALERT_SNAPSHOT_SQL = "SELECT window_key, n FROM send_counters WHERE window_key IN (?1, ?2)";
+const ALERT_REFUND_SQL = "UPDATE send_counters SET n = n - 1 WHERE window_key IN (?1, ?2) AND n > 0";
+
+export async function reserveAlertSend(db: D1Database, w: AlertWindows, caps: AlertCaps, nowIso: string): Promise<AlertReserveResult> {
+  const [, upd, snap] = await db.batch<{ window_key: string; n: number }>([
+    db.prepare(ALERT_INSERT_SQL).bind(w.key, w.day, nowIso),
+    db.prepare(ALERT_UPDATE_SQL).bind(w.key, w.day, nowIso, caps.key, caps.day),
+    db.prepare(ALERT_SNAPSHOT_SQL).bind(w.key, w.day),
+  ]);
+  const moved = upd.results.length;
+  if (moved === 2) return { reserved: true };
+  if (moved > 0) {
+    logError({ err: "partial alert reserve", moved });
+    await refundAlertSend(db, w);
+  }
+  const n = new Map(snap.results.map((r) => [r.window_key, r.n]));
+  return { reserved: false, keyFull: (n.get(w.key) ?? 0) >= caps.key, dayFull: (n.get(w.day) ?? 0) >= caps.day };
+}
+
+// Gives both slots back after a send that threw. A fault is logged, not raised.
+export async function refundAlertSend(db: D1Database, w: AlertWindows): Promise<void> {
+  try {
+    await db.prepare(ALERT_REFUND_SQL).bind(w.key, w.day).run();
+  } catch (err) {
+    logError({ err: errText(err), step: "alert refund" });
+  }
+}

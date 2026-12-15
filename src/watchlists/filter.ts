@@ -23,24 +23,35 @@ export interface WatchlistFilter {
   exploited_only: boolean;
 }
 
-// How a list is delivered: polled (GET /:id/events) or POSTed to webhook_url.
-export type DeliverySetting = { delivery: "poll"; webhook_url: null } | { delivery: "webhook"; webhook_url: string };
+// How a list is delivered: polled (GET /:id/events), POSTed to webhook_url, or
+// mailed to the confirmed email of the API key that owns the list (TCS-126).
+export type DeliverySetting =
+  | { delivery: "poll"; webhook_url: null }
+  | { delivery: "webhook"; webhook_url: string }
+  | { delivery: "email"; webhook_url: null };
+
+// Body fields that would name a recipient. Email delivery goes only to
+// api_keys.email, so any of them is refused with every mode, never dropped.
+export const ADDRESS_FIELDS = ["email", "email_to", "to", "address"] as const;
+export const ADDRESS_REFUSED = "email delivery goes to the confirmed email of the API key; no other address is accepted";
 
 export type ParsedWatchlist = { ok: true; name: string; filter: WatchlistFilter; delivery: DeliverySetting } | { ok: false; error: string };
 
 // Code fallback only. The live value is settings.webhooks.max_url_length.
 export const FALLBACK_MAX_URL_LENGTH = 2048;
 
-// Reads delivery and webhook_url. delivery is "poll" (the default when absent)
-// or "webhook", exact case. webhook needs a URL that passes checkWebhookUrl,
-// at most maxUrlLength characters. webhook_url without
-// delivery "webhook" is an error, never dropped.
+// Reads delivery and webhook_url. delivery is "poll" (the default when absent),
+// "webhook" or "email", exact case. webhook needs a URL that passes
+// checkWebhookUrl, at most maxUrlLength characters. webhook_url without
+// delivery "webhook" is an error, never dropped. An address field
+// (ADDRESS_FIELDS) is an error with every mode.
 export function parseDelivery(b: Record<string, unknown>, maxUrlLength: number): { ok: true; value: DeliverySetting } | { ok: false; error: string } {
+  if (ADDRESS_FIELDS.some((f) => b[f] !== undefined)) return { ok: false, error: ADDRESS_REFUSED };
   const d = b.delivery === undefined ? "poll" : b.delivery;
-  if (d !== "poll" && d !== "webhook") return { ok: false, error: "delivery must be poll or webhook" };
-  if (d === "poll") {
+  if (d !== "poll" && d !== "webhook" && d !== "email") return { ok: false, error: "delivery must be poll, webhook or email" };
+  if (d === "poll" || d === "email") {
     if (b.webhook_url !== undefined && b.webhook_url !== null) return { ok: false, error: "webhook_url is only for delivery webhook" };
-    return { ok: true, value: { delivery: "poll", webhook_url: null } };
+    return { ok: true, value: { delivery: d, webhook_url: null } };
   }
   if (typeof b.webhook_url !== "string" || b.webhook_url.trim() === "") return { ok: false, error: "webhook_url is required for delivery webhook" };
   const raw = b.webhook_url.trim();

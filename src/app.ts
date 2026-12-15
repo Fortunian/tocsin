@@ -16,6 +16,7 @@ import site from "./routes/site";
 import sitemap from "./routes/sitemap";
 import socialReplay from "./routes/social-replay";
 import status from "./routes/status";
+import unsubscribe from "./routes/unsubscribe";
 import watchlists from "./routes/watchlists";
 import { soRedirect } from "./site/redirect";
 
@@ -42,8 +43,11 @@ app.route("/v1/action/report", actionReport);
 // Per-IP gate before any key work (TCS-66). "/x/*" also matches "/x".
 app.use("/v1/keys/*", authIpRateLimit);
 app.use("/v1/watchlists/*", authIpRateLimit);
+app.use("/v1/unsubscribe", authIpRateLimit);
 app.route("/v1/keys", keys);
 app.route("/v1/watchlists", watchlists);
+// Alert mail unsubscribe link (TCS-126): GET confirm page, form POST sets delivery to poll.
+app.route("/v1/unsubscribe", unsubscribe);
 app.route("/", discovery);
 app.route("/", site);
 app.route("/", badgeRepo);

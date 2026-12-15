@@ -79,6 +79,13 @@ webhook with `PATCH /v1/watchlists/<id>`. It prints
 exits. It needs `TOCSIN_API_KEY`. Over the plan's dependency limit the API answers 413, and the
 stderr line names the limit.
 
+### `npx tocsin watch --email`
+
+Sets the key's default watch list to email delivery (it creates the list when the key has none).
+Alerts go in one plain-text mail per tick to the confirmed email of this key, at most 20 a day.
+`--upload --email` uploads the lockfiles first. It needs `TOCSIN_API_KEY`. Exit 0 ok, 2 no key,
+3 the API call failed.
+
 ## Exit codes
 
 | Code | `check` | `connect` | `latest` / `watch` |

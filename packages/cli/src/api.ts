@@ -64,6 +64,15 @@ export class Api {
     });
   }
 
+  /** Set the list's delivery mode (TCS-126: "email" mails the key's confirmed email). */
+  setDelivery(id: string, delivery: "poll" | "email"): Promise<ApiResult> {
+    return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ delivery }),
+    });
+  }
+
   getWatchlist(id: string): Promise<ApiResult> {
     return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}`, { method: "GET", headers: this.headers() });
   }

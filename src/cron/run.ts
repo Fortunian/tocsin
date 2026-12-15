@@ -1,6 +1,7 @@
 import type { Env } from "../env";
 import { defaultRegistry, runIngesters } from "../ingest/registry";
 import type { Ingester } from "../ingest/types";
+import { sendAlertEmails } from "../mail/alerts";
 import { enqueueDependencyMatches } from "../queue/dependency-match";
 import { enqueueDeliveries, sweepDeliveries } from "../queue/enqueue";
 import { runActionReportRetention } from "./action-reports-retention";
@@ -60,6 +61,12 @@ export async function runCron(
     await sweepDeliveries(env, new Date());
   } catch (err) {
     console.error(JSON.stringify({ lane: "sweep", err: errText(err) }));
+  }
+  // Email delivery (TCS-126): one alert mail per email list with due rows.
+  try {
+    await sendAlertEmails(env, new Date());
+  } catch (err) {
+    console.error(JSON.stringify({ lane: "mail-alerts", err: errText(err) }));
   }
   // Critical runtime advisories to the Tocsin X account (TCS-106), bounded by social.x.daily_cap.
   try {

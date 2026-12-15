@@ -1,7 +1,7 @@
 // `tocsin latest` and `tocsin watch`: read GET /v1/events and print one line per event.
 import { Api, describeFailure, type ApiResult } from "./api.js";
 import type { Io } from "./io.js";
-import { ApiFailure, runUpload, statusLine } from "./watch-list.js";
+import { ApiFailure, runEmail, runUpload, statusLine } from "./watch-list.js";
 
 /** Poll interval for `watch`: 5 minutes, as the ticket sets it. A client constant: the CLI has no settings store. */
 export const POLL_MS = 300_000;
@@ -73,7 +73,8 @@ export async function runLatest(io: Io, values: Record<string, unknown>): Promis
 }
 
 export async function runWatch(io: Io, values: Record<string, unknown>): Promise<number> {
-  if (values.upload) return runUpload(io);
+  if (values.upload) return runUpload(io, values.email === true);
+  if (values.email) return runEmail(io);
   let cursor: number | null = values.since === undefined ? null : intFlag(values.since);
   if (values.since !== undefined && cursor === null) return usage(io, "watch", "--since must be a cursor number (0 or more)");
   const ecosystem = values.ecosystem as string | undefined;

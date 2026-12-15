@@ -1,9 +1,11 @@
 // The dependency match pass (TCS-37). After each ingest run it reads the
 // advisories above the match lane cursor, matches each one against the stored
-// dependency sets of webhook lists with the /v1/check matcher, inserts one
-// deliveries row per (watchlist_id, advisory_id) with the affected items, and
-// sends one queue message per new pending row. The rows commit BEFORE the
-// send; a lost send leaves the row pending and sweepDeliveries sends it.
+// dependency sets of webhook and email lists with the /v1/check matcher,
+// inserts one deliveries row per (watchlist_id, advisory_id) with the affected
+// items, and sends one queue message per new pending row of a webhook list.
+// A pending row of an email list gets no message: the mail pass
+// (sendAlertEmails, src/mail/alerts.ts) reads it (TCS-126). The rows commit
+// BEFORE the send; a lost send leaves the row pending and sweepDeliveries sends it.
 import { CHUNK_SIZE, lookupName } from "../check/candidates";
 import { goRuntimeView, isGoToolchainAdvisory, GO_RUNTIME } from "../check/go-runtime";
 import { matchAdvisory } from "../check/match";
@@ -59,6 +61,7 @@ interface DepRow {
   filter_json: string;
   dependencies_cursor: number;
   dependencies_at: string | null;
+  delivery: string;
 }
 
 function errText(err: unknown): string {
@@ -115,8 +118,11 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
   const reads: D1PreparedStatement[] = [];
   for (let i = 0; i < keyList.length; i += CHUNK_SIZE) reads.push(env.DB.prepare(DEPENDENCY_MATCH_SQL).bind(JSON.stringify(keyList.slice(i, i + CHUNK_SIZE))));
   const depsByKey = new Map<string, DepRow[]>();
+  // The lists whose rows the mail pass sends, not the webhook queue.
+  const emailLists = new Set<string>();
   for (const r of await env.DB.batch<DepRow>(reads)) {
     for (const d of r.results) {
+      if (d.delivery === "email") emailLists.add(d.watchlist_id);
       const k = keyOf(d.ecosystem, d.name);
       const list = depsByKey.get(k);
       if (list) list.push(d);
@@ -187,7 +193,7 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
     for (const r of w.results) {
       res.inserted += 1;
       if (r.status === "skipped") res.skipped += 1;
-      else fresh.push({ watchlist_id: r.watchlist_id, advisory_id: r.advisory_id });
+      else if (!emailLists.has(r.watchlist_id)) fresh.push({ watchlist_id: r.watchlist_id, advisory_id: r.advisory_id });
     }
   }
 
