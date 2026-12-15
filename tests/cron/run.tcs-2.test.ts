@@ -130,8 +130,8 @@ describe("runCron with the ingest registry", () => {
     expect(await status(disabled)).toEqual({ id: disabled, last_run_at: null, last_ok_at: null, last_error: null });
   });
 
-  it("case 3b: the default registry has exactly the osv, nvd, kev, epss, cvelist, node-runtime, node-eol, php-runtime, python-runtime, deno-runtime and bun-runtime ingesters", () => {
-    expect(Object.keys(defaultRegistry).sort()).toEqual(["bun-runtime", "cvelist", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"]);
+  it("case 3b: the default registry has exactly the osv, nvd, kev, epss, cvelist, node-runtime, node-eol, php-runtime, python-runtime, deno-runtime and bun-runtime ingesters, plus the three vendor CSAF ingesters (TCS-128)", () => {
+    expect(Object.keys(defaultRegistry).sort()).toEqual(["bun-runtime", "cvelist", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime", "vendor-cisco", "vendor-fortinet", "vendor-paloalto"]);
     for (const [key, ingester] of Object.entries(defaultRegistry)) expect(ingester.id).toBe(key);
   });
 

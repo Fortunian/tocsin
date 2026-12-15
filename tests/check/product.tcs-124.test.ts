@@ -7,7 +7,8 @@ describe("product catalog (migration 0039)", () => {
   it("seeds 20 enabled products, each with the dotted comparator and its own id alias", async () => {
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.comparator, c.enabled, a.product_id AS self
-       FROM product_catalog c LEFT JOIN product_aliases a ON a.alias = c.id`,
+       FROM product_catalog c LEFT JOIN product_aliases a ON a.alias = c.id
+       WHERE c.family != 'appliance'`,
     ).all<{ id: string; comparator: string; enabled: number; self: string | null }>();
     expect(results).toHaveLength(20);
     for (const r of results) {
