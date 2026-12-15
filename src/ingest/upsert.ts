@@ -75,6 +75,10 @@ export function appendSource(sources: AdvisorySource[], entry: AdvisorySource): 
   return union(sources, [entry], sourceKey);
 }
 
+const isVendor = (source: string | undefined) => source !== undefined && source.startsWith("vendor-");
+
+// TCS-128: a vendor-* source's affected and fixed_versions take priority over
+// a non-vendor creator (cvelist); a vendor creator keeps them against others.
 // The creator of an advisory (doc.sources[0]) owns its base fields; any other
 // source only adds cve_ids, references and sources. exploited and epss are
 // kept from the stored doc unless the incoming doc sets them, and a stored
@@ -84,8 +88,10 @@ function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey): Advis
   const fromCreator = creator !== undefined && creator.source === key.source && creator.source_id === key.source_id;
   const { id: _id, ...storedBase } = stored;
   const base: AdvisoryInput = fromCreator ? incoming : storedBase;
+  const vendorWins = !fromCreator && isVendor(key.source) && !isVendor(creator?.source);
   return {
     ...base,
+    ...(vendorWins ? { affected: incoming.affected, fixed_versions: incoming.fixed_versions } : {}),
     id: stored.id,
     cve_ids: union(stored.cve_ids, incoming.cve_ids, (c) => c).sort(),
     references: union(stored.references, incoming.references, (r) => r),
