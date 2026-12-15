@@ -33,6 +33,14 @@
 // retry_after_s, up to max_attempts, then is terminal (next_check_at NULL).
 // A document of an unknown format is failed terminal with a warning and 0
 // advisory writes.
+//
+// The loop is 2 exported helpers (TCS-138), so a caller that got the index and
+// the documents another way runs the same ledger rules: recordIndex (index
+// text -> ledger) and ingestCsafDocument (one fetched body or fetch error ->
+// advisories and the ledger row). Import mode (config_json.fetch = "import", vendor-cisco
+// since migration 0049): the cron fetches nothing. It reads
+// sources.last_index_at, and a null or stale read (over import_max_age_hours)
+// is a failed run.
 import { posIntConfig, urlConfig } from "./config";
 import { d1RetryConfig, withD1Retry, type D1RetryOptions } from "./d1-retry";
 import type { AdvisoryInput, IngestContext, RunResult } from "./types";
@@ -67,6 +75,11 @@ export const CSAF_DEFAULTS = {
   max_writes_per_tick: 200,
   retry_after_s: 21600,
   max_attempts: 5,
+  // config_json.import_max_age_hours (TCS-138): in import mode
+  // (config_json.fetch = "import") a run is failed when the last index read
+  // (sources.last_index_at) is older than this. Migration 0049 seeds 48 on
+  // vendor-cisco.
+  import_max_age_hours: 48,
 } as const;
 
 export const CSAF_RESOLVE_SQL =
@@ -84,6 +97,8 @@ export function ledgerStatements(table: string) {
     dueFailed: `SELECT doc_id, url, attempts FROM ${table} WHERE state = 'failed' AND next_check_at <= ? ORDER BY next_check_at LIMIT ?`,
     // PRIMARY KEY (doc_id).
     mark: `UPDATE ${table} SET state = ?, attempts = ?, next_check_at = ?, last_error = ?, checked_at = ? WHERE doc_id = ?`,
+    // PRIMARY KEY (doc_id). ?1 a JSON array of doc ids.
+    byIds: `SELECT doc_id, url, attempts FROM ${table} WHERE doc_id IN (SELECT value FROM json_each(?))`,
   };
 }
 
@@ -91,6 +106,8 @@ export const SET_CURSOR_SQL = "UPDATE sources SET config_json = json_set(config_
 // TCS-138: the time and entry count of the last index read that gave at least
 // 1 entry. PRIMARY KEY (id).
 export const SET_INDEX_READ_SQL = "UPDATE sources SET last_index_at = ?, last_index_entries = ? WHERE id = ?";
+// TCS-138 import mode: the last index read of a source in import mode. PRIMARY KEY (id).
+export const GET_INDEX_READ_SQL = "SELECT last_index_at, last_index_entries FROM sources WHERE id = ?";
 
 const MAX_LINE = 200;
 const NUMERIC = /^\d+(?:\.\d+)*$/;
@@ -365,7 +382,7 @@ export interface CsafVendor {
   readIndex(text: string, cfg: Record<string, unknown>, sourceId: string): IndexEntry[];
 }
 
-interface DueRow {
+export interface DueRow {
   doc_id: string;
   url: string;
   attempts: number;
@@ -373,28 +390,45 @@ interface DueRow {
 
 const ENQUEUE_BATCH = 100;
 
-export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): Promise<RunResult> {
-  const cfg = ctx.source.config;
-  const id = ctx.source.id;
-  const indexUrl = urlConfig(cfg, id, "index_url", vendor.indexUrl);
-  const maxDocs = posIntConfig(cfg, id, "max_docs_per_tick", CSAF_DEFAULTS.max_docs_per_tick);
-  const cap = posIntConfig(cfg, id, "max_writes_per_tick", CSAF_DEFAULTS.max_writes_per_tick);
-  const retryAfter = posIntConfig(cfg, id, "retry_after_s", CSAF_DEFAULTS.retry_after_s);
-  const maxAttempts = posIntConfig(cfg, id, "max_attempts", CSAF_DEFAULTS.max_attempts);
-  const retry = d1RetryConfig(cfg, id);
-  const cursor = typeof cfg.cursor === "string" ? cfg.cursor : "";
-  const db = ctx.env.DB;
-  const sql = ledgerStatements(vendor.table);
-  const now = ctx.now();
-  const nowIso = now.toISOString();
-  const result: RunResult = { fetched: 0, upserted: 0, unchanged: 0, errors: [], warnings: [] };
+// An index text that reads 0 entries. The cron run is failed.
+export class CsafIndexEmptyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CsafIndexEmptyError";
+  }
+}
 
-  const res = await ctx.fetch(indexUrl);
-  if (!res.ok) throw new Error(`${id} index HTTP ${res.status} for ${indexUrl}`);
+// The config_json knobs of the ledger loop, with their code fallbacks.
+export function csafKnobs(cfg: Record<string, unknown>, id: string) {
+  return {
+    maxDocs: posIntConfig(cfg, id, "max_docs_per_tick", CSAF_DEFAULTS.max_docs_per_tick),
+    cap: posIntConfig(cfg, id, "max_writes_per_tick", CSAF_DEFAULTS.max_writes_per_tick),
+    retryAfter: posIntConfig(cfg, id, "retry_after_s", CSAF_DEFAULTS.retry_after_s),
+    maxAttempts: posIntConfig(cfg, id, "max_attempts", CSAF_DEFAULTS.max_attempts),
+    retry: d1RetryConfig(cfg, id),
+  };
+}
+
+// Reads one vendor index text into the ledger: throws CsafIndexEmptyError on 0
+// entries (nothing written), else stores last_index_at, enqueues each entry
+// newer than config_json.cursor and moves the cursor. `from` names the index in
+// the error (for the cron, the index URL).
+export async function recordIndex(
+  vendor: CsafVendor,
+  db: D1Database,
+  cfg: Record<string, unknown>,
+  id: string,
+  text: string,
+  nowIso: string,
+  retry: D1RetryOptions,
+  from: string,
+): Promise<{ index_entries: number; new_entries: number; cursor: string }> {
+  const cursor = typeof cfg.cursor === "string" ? cfg.cursor : "";
+  const sql = ledgerStatements(vendor.table);
   // TCS-138: an index that reads 0 entries (an HTML error page, an empty
   // channel) is a failed run, never an ok run that found nothing new.
-  const read = vendor.readIndex(await res.text(), cfg, id);
-  if (read.length === 0) throw new Error(`${id} index read 0 entries from ${indexUrl}`);
+  const read = vendor.readIndex(text, cfg, id);
+  if (read.length === 0) throw new CsafIndexEmptyError(`${id} index read 0 entries from ${from}`);
   await withD1Retry(() => db.prepare(SET_INDEX_READ_SQL).bind(nowIso, read.length, id).run(), retry);
   const entries = read.filter((e) => e.updated_at > cursor);
   for (let i = 0; i < entries.length; i += ENQUEUE_BATCH) {
@@ -403,14 +437,112 @@ export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): P
   }
   const newest = entries.reduce((m, e) => (e.updated_at > m ? e.updated_at : m), cursor);
   if (newest !== cursor) await withD1Retry(() => db.prepare(SET_CURSOR_SQL).bind(newest, id).run(), retry);
+  return { index_entries: read.length, new_entries: entries.length, cursor: newest };
+}
 
+// The due ledger rows: pending first, then failed rows whose next_check_at is due.
+export async function dueDocuments(db: D1Database, table: string, maxDocs: number, nowIso: string, retry: D1RetryOptions): Promise<DueRow[]> {
+  const sql = ledgerStatements(table);
   const pending = (await withD1Retry(() => db.prepare(sql.duePending).bind(maxDocs).all<DueRow>(), retry)).results;
   const failed =
     pending.length < maxDocs ? (await withD1Retry(() => db.prepare(sql.dueFailed).bind(nowIso, maxDocs - pending.length).all<DueRow>(), retry)).results : [];
-  const due = [...pending, ...failed];
-  const mark = (row: DueRow, state: string, attempts: number, next: string | null, error: string | null) =>
-    withD1Retry(() => db.prepare(sql.mark).bind(state, attempts, next, error, nowIso, row.doc_id).run(), retry);
+  return [...pending, ...failed];
+}
 
+export interface CsafDocOptions {
+  table: string;
+  now: Date;
+  cap: number;
+  retryAfter: number;
+  maxAttempts: number;
+  retry: D1RetryOptions;
+}
+
+// ok: catalog rows written or unchanged; empty: no catalog product; failed: a
+// fetch error or an unknown format; stopped: the write cap was reached inside
+// this document (the row stays due, nothing marked).
+export type CsafDocOutcome = "ok" | "empty" | "failed" | "stopped";
+
+// One ledger row with its fetched body (or fetch error) -> advisories and the
+// ledger mark. Adds to result.fetched, upserted, unchanged, errors, warnings.
+export async function ingestCsafDocument(
+  db: D1Database,
+  id: string,
+  row: DueRow,
+  fetched: { body: unknown } | { error: string },
+  opts: CsafDocOptions,
+  result: RunResult,
+): Promise<CsafDocOutcome> {
+  const sql = ledgerStatements(opts.table);
+  const nowIso = opts.now.toISOString();
+  const mark = (state: string, attempts: number, next: string | null, error: string | null) =>
+    withD1Retry(() => db.prepare(sql.mark).bind(state, attempts, next, error, nowIso, row.doc_id).run(), opts.retry);
+  if ("error" in fetched) {
+    const attempts = row.attempts + 1;
+    const next = attempts >= opts.maxAttempts ? null : new Date(opts.now.getTime() + opts.retryAfter * 1000).toISOString();
+    result.errors.push(`${row.doc_id}: ${fetched.error}`);
+    await mark("failed", attempts, next, line(fetched.error));
+    return "failed";
+  }
+  result.fetched += 1;
+  let parsed: ParsedCsaf;
+  try {
+    parsed = parseCsaf(fetched.body);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    result.warnings!.push(`${row.doc_id}: ${msg}`);
+    await mark("failed", row.attempts + 1, null, line(msg));
+    return "failed";
+  }
+  const resolved = await resolveProducts(db, parsed.keys, opts.retry);
+  const docs = parsed.build(resolved, id, row.url, result.warnings!);
+  for (const { doc, sourceId } of docs) {
+    if (result.upserted >= opts.cap) return "stopped";
+    const outcome = await withD1Retry(() => upsertAdvisory(db, doc, { source: id, source_id: sourceId }), opts.retry);
+    if (outcome === "unchanged") result.unchanged += 1;
+    else result.upserted += 1;
+  }
+  const state = docs.length > 0 ? "ok" : "empty";
+  await mark(state, row.attempts, null, null);
+  return state;
+}
+
+// Import mode: the cron fetches nothing; the last index read
+// (sources.last_index_at) must be younger than import_max_age_hours.
+async function importModeRun(ctx: IngestContext, retry: D1RetryOptions): Promise<RunResult> {
+  const id = ctx.source.id;
+  const maxAgeH = posIntConfig(ctx.source.config, id, "import_max_age_hours", CSAF_DEFAULTS.import_max_age_hours);
+  const row = await withD1Retry(
+    () => ctx.env.DB.prepare(GET_INDEX_READ_SQL).bind(id).first<{ last_index_at: string | null; last_index_entries: number | null }>(),
+    retry,
+  );
+  const at = row?.last_index_at ?? null;
+  const t = at === null ? NaN : Date.parse(at);
+  if (Number.isNaN(t) || ctx.now().getTime() - t > maxAgeH * 3_600_000) {
+    throw new Error(`${id} is fed by the import job; no index read since ${at ?? "never"} (max ${maxAgeH} h)`);
+  }
+  const entries = row?.last_index_entries ?? 0;
+  console.log(JSON.stringify({ source: id, fetch: "import", last_index_at: at, index_entries: entries }));
+  return { fetched: 0, upserted: 0, unchanged: 0, errors: [], warnings: [], summary: `fetch=import last_index_at=${at} index_entries=${entries}` };
+}
+
+export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): Promise<RunResult> {
+  const cfg = ctx.source.config;
+  const id = ctx.source.id;
+  const { maxDocs, cap, retryAfter, maxAttempts, retry } = csafKnobs(cfg, id);
+  if (cfg.fetch === "import") return importModeRun(ctx, retry);
+  const indexUrl = urlConfig(cfg, id, "index_url", vendor.indexUrl);
+  const db = ctx.env.DB;
+  const now = ctx.now();
+  const nowIso = now.toISOString();
+  const result: RunResult = { fetched: 0, upserted: 0, unchanged: 0, errors: [], warnings: [] };
+
+  const res = await ctx.fetch(indexUrl);
+  if (!res.ok) throw new Error(`${id} index HTTP ${res.status} for ${indexUrl}`);
+  const idx = await recordIndex(vendor, db, cfg, id, await res.text(), nowIso, retry, indexUrl);
+
+  const due = await dueDocuments(db, vendor.table, maxDocs, nowIso, retry);
+  const opts: CsafDocOptions = { table: vendor.table, now, cap, retryAfter, maxAttempts, retry };
   for (let i = 0; i < due.length; i++) {
     const row = due[i];
     if (result.upserted >= cap) {
@@ -418,46 +550,21 @@ export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): P
       result.deferred = due.length - i;
       break;
     }
-    let parsed: ParsedCsaf;
+    let fetched: { body: unknown } | { error: string };
     try {
       const r = await ctx.fetch(row.url, { headers: { accept: "application/json" } });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const body = await r.json();
-      result.fetched += 1;
-      parsed = parseCsaf(body);
+      fetched = { body: await r.json() };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (err instanceof CsafFormatError) {
-        result.warnings!.push(`${row.doc_id}: ${msg}`);
-        await mark(row, "failed", row.attempts + 1, null, line(msg));
-      } else {
-        const attempts = row.attempts + 1;
-        const next = attempts >= maxAttempts ? null : new Date(now.getTime() + retryAfter * 1000).toISOString();
-        result.errors.push(`${row.doc_id}: ${msg}`);
-        await mark(row, "failed", attempts, next, line(msg));
-      }
-      continue;
+      fetched = { error: err instanceof Error ? err.message : String(err) };
     }
-    const resolved = await resolveProducts(db, parsed.keys, retry);
-    const docs = parsed.build(resolved, id, row.url, result.warnings!);
-    let stopped = false;
-    for (const { doc, sourceId } of docs) {
-      if (result.upserted >= cap) {
-        stopped = true;
-        break;
-      }
-      const outcome = await withD1Retry(() => upsertAdvisory(db, doc, { source: id, source_id: sourceId }), retry);
-      if (outcome === "unchanged") result.unchanged += 1;
-      else result.upserted += 1;
-    }
-    if (stopped) {
+    if ((await ingestCsafDocument(db, id, row, fetched, opts, result)) === "stopped") {
       result.incomplete = true;
       result.deferred = due.length - i;
       break;
     }
-    await mark(row, docs.length > 0 ? "ok" : "empty", row.attempts, null, null);
   }
-  result.summary = `index_entries=${read.length} new_entries=${entries.length} documents_fetched=${result.fetched} advisories_written=${result.upserted}`;
-  console.log(JSON.stringify({ source: id, index_entries: read.length, new_entries: entries.length, indexed: entries.length, due: due.length, fetched: result.fetched, upserted: result.upserted, unchanged: result.unchanged, cursor: newest }));
+  result.summary = `index_entries=${idx.index_entries} new_entries=${idx.new_entries} documents_fetched=${result.fetched} advisories_written=${result.upserted}`;
+  console.log(JSON.stringify({ source: id, index_entries: idx.index_entries, new_entries: idx.new_entries, indexed: idx.new_entries, due: due.length, fetched: result.fetched, upserted: result.upserted, unchanged: result.unchanged, cursor: idx.cursor }));
   return result;
 }

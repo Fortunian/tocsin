@@ -1,0 +1,17 @@
+-- TCS-138 (C1): vendor-cisco is fed by the import job, not by a Workers fetch.
+-- Why: cisco.com answers HTTP 403 to every fetch from Workers egress, so the
+-- cron failed on every tick. The same URL answers 200 from a non-Workers host
+-- with the honest UA "tocsin-import (+https://github.com/Fortunian/tocsin)"
+-- (proof 2026-12-15 ~17:55Z: 178,738 bytes, 2,901 lines). A scheduled GitHub
+-- Actions job (.github/workflows/import-cisco.yml) reads the feed and posts it
+-- through /v1/internal/import-csaf/vendor-cisco.
+-- Readers of the new keys: runCsafIngester (src/ingest/csaf.ts): with
+-- fetch = "import" the cron does not fetch; it reads sources.last_index_at and
+-- fails when it is null or older than import_max_age_hours (code fallback
+-- CSAF_DEFAULTS.import_max_age_hours). The import route answers 409 for a
+-- source whose fetch is not "import".
+-- Data UPDATE of one config row only: no DDL, no new table, no new index.
+-- A re-run is a no-op (json_set writes the same values).
+-- Rollback: UPDATE sources SET config_json = json_remove(config_json, '$.fetch')
+-- WHERE id = 'vendor-cisco'; brings back the Workers fetch.
+UPDATE sources SET config_json = json_set(config_json, '$.fetch', 'import', '$.import_max_age_hours', 48) WHERE id = 'vendor-cisco';

@@ -161,3 +161,18 @@ export const PRODUCT_HISTORY_DONE_SQL = "UPDATE product_catalog SET history_comp
 export async function markProductHistoryComplete(db: D1Database, productId: string, since: string): Promise<void> {
   await db.prepare(PRODUCT_HISTORY_DONE_SQL).bind(since, productId).run();
 }
+
+// The product history import (POST /v1/internal/import-product) calls this on
+// the final batch of a full CVE List pass (TCS-138). It marks every enabled
+// product that was in the catalog when the pass started (added_at <= ?2) and
+// is not yet complete. A product added mid-pass waits for the next pass. An
+// already complete product keeps its first coverage_since, so a replayed final
+// batch changes 0 rows. product_catalog is a reference table (under 200 rows).
+// ?1 coverage_since, ?2 the pass started_at.
+export const PRODUCT_HISTORY_IMPORTED_SQL =
+  "UPDATE product_catalog SET history_complete = 1, coverage_since = ?1 WHERE enabled = 1 AND history_complete = 0 AND julianday(added_at) <= julianday(?2)";
+
+export async function markImportedProductsComplete(db: D1Database, since: string, startedAt: string): Promise<number> {
+  const res = await db.prepare(PRODUCT_HISTORY_IMPORTED_SQL).bind(since, startedAt).run();
+  return res.meta.changes ?? 0;
+}

@@ -88,6 +88,7 @@ async function main() {
   let skipped = 0;
   let total = { imported: 0, unchanged: 0, skipped: 0 };
   let first = resumeAfter === null;
+  let productsMarked = 0;
   for (let i = 0; i < todo.length; i++) {
     const rec = JSON.parse(readFileSync(todo[i].p, "utf8"));
     if (named(rec)) records.push(rec);
@@ -97,13 +98,14 @@ async function main() {
       const body = { records, skipped, last_id: todo[i].id, final: last, start: first };
       const a = await request(url, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) }, retries, backoffMs);
       for (const k of Object.keys(total)) total[k] += a[k];
+      if (last) productsMarked = a.products_marked ?? 0;
       if (a.errors?.length) console.error(`cvelist-import: ${todo[i].id}: ${a.errors.slice(0, 5).join("; ")}`);
       records = [];
       skipped = 0;
       first = false;
     }
   }
-  console.log(`cvelist-import: done imported=${total.imported} unchanged=${total.unchanged} skipped=${total.skipped}`);
+  console.log(`cvelist-import: done imported=${total.imported} unchanged=${total.unchanged} skipped=${total.skipped} products_marked=${productsMarked}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main().catch((err) => fail(err.message));

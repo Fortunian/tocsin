@@ -12,6 +12,7 @@ import events from "./routes/events";
 import health from "./routes/health";
 import internalImport from "./routes/internal-import";
 import internalImportProduct from "./routes/internal-import-product";
+import internalImportCsaf from "./routes/internal-import-csaf";
 import keys from "./routes/keys";
 import products from "./routes/products";
 import site from "./routes/site";
@@ -40,6 +41,8 @@ app.route("/v1/status", status);
 app.route("/v1/internal/import", internalImport);
 // Bearer-gated write path of the product history backfill (TCS-129).
 app.route("/v1/internal/import-product", internalImportProduct);
+// Bearer-gated write path of the CSAF vendor import job (TCS-138). Not for browsers either.
+app.route("/v1/internal/import-csaf", internalImportCsaf);
 // Bearer-gated hand replay of one X post (TCS-106). Not for browsers either.
 app.route("/v1/internal/social/replay", socialReplay);
 // GitHub OIDC-gated write path of the per-repo badge (TCS-101). Not for browsers either.
