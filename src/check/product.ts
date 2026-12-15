@@ -33,10 +33,14 @@ export interface DocumentedStrip {
 
 const DISTRO_MARK = /ubuntu|deb|el\d|fc\d|pgdg/i;
 
-// The dotted comparator's pre-release tags (src/check/match/dotted.ts).
-const PRE_RELEASE_TAG = /alpha|beta|pre|rc/i;
+// A cut part that holds a pre-release or snapshot tag is part of the version
+// (TCS-144): 2.4.0-0.1.rc1.el9, 1.25.0~dev-1, 5.0~git20240101-1, 3.12.0~b1.
+// a<N> and b<N> count only after a non-letter, so "ubuntu1" and "deb12" do not.
+const PRE_RELEASE_TAG = /rc|alpha|beta|pre|dev|git|(?:^|[^a-z])[ab]\d/i;
+// The only tilde suffixes that are cut: Debian backport and distro builds.
+const TILDE_CUT = /^~(?:bpo|deb|ubuntu)/i;
 // A Debian tilde that opens a pre-release tag: 2.4.0~rc2 sorts before 2.4.0.
-const TILDE_PRE_RELEASE = /~(?=(?:alpha|beta|pre|rc))/gi;
+const TILDE_PRE_RELEASE = /~(?=(?:alpha|beta|pre|rc|[ab]\d))/gi;
 
 export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
   {
@@ -44,7 +48,7 @@ export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
     doc: "distro revision: '-' then a digit, holding ubuntu, deb, el<N>, fc<N> or pgdg",
     at: (v) => {
       const i = v.indexOf("-");
-      return i > 0 && /\d/.test(v.charAt(i + 1)) && DISTRO_MARK.test(v.slice(i + 1)) ? i : -1;
+      return i > 0 && /\d/.test(v.charAt(i + 1)) && DISTRO_MARK.test(v.slice(i + 1)) && !PRE_RELEASE_TAG.test(v.slice(i + 1)) ? i : -1;
     },
   },
   {
@@ -59,10 +63,10 @@ export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
     // Debian backport tilde: 1.24.0~bpo12. A tilde suffix that holds a
     // pre-release tag (2.4.0~rc2) is part of the version and is never cut:
     // normalizeProductVersion rewrites it to the dotted tag first.
-    doc: "Debian tilde suffix: '~' and everything after it, when it holds no pre-release tag",
+    doc: "Debian tilde suffix: '~bpo', '~deb' or '~ubuntu' and everything after it, when it holds no pre-release tag",
     at: (v) => {
       const i = v.indexOf("~");
-      return i > 0 && !PRE_RELEASE_TAG.test(v.slice(i)) ? i : -1;
+      return i > 0 && TILDE_CUT.test(v.slice(i)) && !PRE_RELEASE_TAG.test(v.slice(i)) ? i : -1;
     },
   },
   {
@@ -157,6 +161,21 @@ export async function resolveProducts(
 // history import calls it after the last batch of a product; `since` is the
 // oldest date that import covers. Primary key update.
 export const PRODUCT_HISTORY_DONE_SQL = "UPDATE product_catalog SET history_complete = 1, coverage_since = ? WHERE id = ?";
+
+// The import route's form of the same write (TCS-144), one statement after the
+// final batch: every enabled product with at least 1 cvelist advisory and at
+// least 1 CNA alias ("vendor|product" or a cpe key "vendor:product" other than
+// its own id) is marked complete, since its oldest cvelist advisory. A product
+// with 0 imported rows is never marked. Reads: product_catalog (under 200
+// rows), idx_product_aliases_product_id, idx_advisories_component_ecosystem,
+// and idx_advisory_sources_advisory_id for the source test of each advisory.
+export const PRODUCT_HISTORY_DONE_ALL_SQL = `UPDATE product_catalog AS c SET history_complete = 1,
+  coverage_since = (SELECT MIN(a.published_at) FROM advisories a WHERE a.component = c.id AND a.ecosystem = 'product'
+    AND EXISTS (SELECT 1 FROM advisory_sources s WHERE s.advisory_id = a.id AND s.source = 'cvelist'))
+WHERE c.enabled = 1
+  AND EXISTS (SELECT 1 FROM product_aliases p WHERE p.product_id = c.id AND (instr(p.alias, '|') > 0 OR (instr(p.alias, ':') > 0 AND p.alias <> c.id)))
+  AND EXISTS (SELECT 1 FROM advisories a WHERE a.component = c.id AND a.ecosystem = 'product'
+    AND EXISTS (SELECT 1 FROM advisory_sources s WHERE s.advisory_id = a.id AND s.source = 'cvelist'))`;
 
 export async function markProductHistoryComplete(db: D1Database, productId: string, since: string): Promise<void> {
   await db.prepare(PRODUCT_HISTORY_DONE_SQL).bind(since, productId).run();

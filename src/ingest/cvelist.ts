@@ -35,6 +35,7 @@ import { posIntConfig, urlConfig } from "./config";
 import { d1RetryConfig, withD1Retry, type D1RetryOptions } from "./d1-retry";
 import type { AdvisoryInput, IngestContext, Ingester, RunResult } from "./types";
 import { upsertAdvisory } from "./upsert";
+import { comparatorByName } from "../check/match/index";
 import { compareDotted, parseDotted } from "../check/match/dotted";
 import { labelFromScore } from "../schema/severity";
 import type { AffectedRange, SeverityLabel } from "../schema/advisory";
@@ -48,7 +49,7 @@ const DEFAULTS = {
 export const CVELIST_SQL = {
   // json_each drives the join: one PK seek on product_aliases per key, then the product_catalog PK.
   resolve:
-    "SELECT a.alias AS alias, c.id AS id FROM json_each(?) k CROSS JOIN product_aliases a ON a.alias = k.value JOIN product_catalog c ON c.id = a.product_id WHERE c.enabled = 1",
+    "SELECT a.alias AS alias, c.id AS id, c.comparator AS comparator FROM json_each(?) k CROSS JOIN product_aliases a ON a.alias = k.value JOIN product_catalog c ON c.id = a.product_id WHERE c.enabled = 1",
   // sources PRIMARY KEY.
   setCursor: "UPDATE sources SET config_json = json_set(config_json, '$.cursor', ?) WHERE id = ?",
 } as const;
@@ -197,9 +198,46 @@ export function rangesOf(versions: CveVersion[], defaultStatus?: string): Affect
       out.push({ introduced: start, last_affected: start });
     }
   }
+  // An empty or inverted range (curl CVE-2023-38545: 8.4.0 lessThan 8.4.0) is
+  // not a range (TCS-144): the entry becomes "check the advisory".
+  if (out.some((r) => emptyRange(r))) return null;
   if (defaultStatus !== "affected") return out;
   const gaps = gapsOf(versions);
   return gaps === null ? null : [...gaps, ...out];
+}
+
+// True when the range holds no version by the dotted rules: introduced not
+// below fixed, or above last_affected. A bound dotted cannot read is left to
+// the comparator check in docsOf.
+function emptyRange(r: AffectedRange): boolean {
+  const lo = r.introduced === undefined || r.introduced === "0" ? undefined : r.introduced;
+  if (lo === undefined || !parseDotted(lo)) return false;
+  if (r.fixed !== undefined && parseDotted(r.fixed) && compareDotted(lo, r.fixed) >= 0) return true;
+  if (r.last_affected !== undefined && parseDotted(r.last_affected) && compareDotted(lo, r.last_affected) > 0) return true;
+  return false;
+}
+
+// True when every bound of every range parses with the product's comparator
+// (TCS-144). An unknown comparator name accepts every bound.
+function boundsValid(ranges: AffectedRange[], comparator: string | undefined): boolean {
+  const cmp = comparator === undefined ? undefined : comparatorByName(comparator);
+  if (!cmp) return true;
+  for (const r of ranges) {
+    for (const b of [r.introduced, r.fixed, r.last_affected]) {
+      if (b !== undefined && b !== "0" && !cmp.valid(b)) return false;
+    }
+    if (r.introduced !== undefined && r.introduced !== "0") {
+      if (r.fixed !== undefined && cmp.compare(r.introduced, r.fixed) >= 0) return false;
+      if (r.last_affected !== undefined && cmp.compare(r.introduced, r.last_affected) > 0) return false;
+    }
+  }
+  return true;
+}
+
+/** A resolved alias: the catalog id and the comparator its row names. */
+export interface ResolvedProduct {
+  id: string;
+  comparator: string;
 }
 
 function line(s: string): string {
@@ -230,7 +268,7 @@ function severityOf(cna: Record<string, unknown>, adp: unknown): { score?: numbe
   return { label: "unknown" };
 }
 
-export function docsOf(record: unknown, resolved: Map<string, string>, warnings: string[]): { doc: AdvisoryInput; sourceId: string }[] {
+export function docsOf(record: unknown, resolved: Map<string, string | ResolvedProduct>, warnings: string[]): { doc: AdvisoryInput; sourceId: string }[] {
   const r = record as { cveMetadata?: Record<string, unknown>; containers?: { cna?: Record<string, unknown>; adp?: unknown } } | null;
   const meta = r?.cveMetadata ?? {};
   const cna = r?.containers?.cna;
@@ -246,9 +284,13 @@ export function docsOf(record: unknown, resolved: Map<string, string>, warnings:
   const url = `https://www.cve.org/CVERecord?id=${cve}`;
   const byProduct = new Map<string, AffectedRange[] | null>();
   for (const a of (Array.isArray(cna.affected) ? cna.affected : []) as CveAffected[]) {
-    const id = keysOf(a).map((k) => resolved.get(k)).find((x) => x !== undefined);
-    if (!id) continue;
-    const ranges = rangesOf(Array.isArray(a.versions) ? a.versions : [], a.defaultStatus);
+    const hit = keysOf(a).map((k) => resolved.get(k)).find((x) => x !== undefined);
+    if (!hit) continue;
+    const id = typeof hit === "string" ? hit : hit.id;
+    const raw = rangesOf(Array.isArray(a.versions) ? a.versions : [], a.defaultStatus);
+    // A bound the product comparator cannot read (13.x, 1.22.0-0) makes the
+    // entry "check the advisory", never a range the matcher skips (TCS-144).
+    const ranges = raw !== null && !boundsValid(raw, typeof hit === "string" ? undefined : hit.comparator) ? null : raw;
     const prev = byProduct.get(id);
     byProduct.set(id, prev === null || ranges === null ? null : [...(prev ?? []), ...ranges]);
   }
@@ -292,10 +334,10 @@ async function getJson(f: typeof fetch, url: string): Promise<unknown> {
   return res.json();
 }
 
-export async function resolve(db: D1Database, keys: string[], retry: D1RetryOptions): Promise<Map<string, string>> {
+export async function resolve(db: D1Database, keys: string[], retry: D1RetryOptions): Promise<Map<string, ResolvedProduct>> {
   if (keys.length === 0) return new Map();
-  const { results } = await withD1Retry(() => db.prepare(CVELIST_SQL.resolve).bind(JSON.stringify([...new Set(keys)])).all<{ alias: string; id: string }>(), retry);
-  return new Map(results.map((r) => [r.alias, r.id]));
+  const { results } = await withD1Retry(() => db.prepare(CVELIST_SQL.resolve).bind(JSON.stringify([...new Set(keys)])).all<{ alias: string; id: string; comparator: string }>(), retry);
+  return new Map(results.map((r) => [r.alias, { id: r.id, comparator: r.comparator }]));
 }
 
 export const cvelist: Ingester = {
