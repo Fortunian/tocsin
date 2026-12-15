@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { CANDIDATE_SQL } from "../../src/check/candidates";
 import { CSAF_RESOLVE_SQL, ledgerStatements } from "../../src/ingest/csaf";
 import { LEDGER_TABLES, ledgerSql } from "../../src/ingest/ledgers";
+import { idFor, seed as seedAdvisories, type SeedRow } from "./seed.tcs-3";
 
 // TCS-128: EXPLAIN QUERY PLAN proof for each vendor ledger query at 10,000
 // seeded rows per table, through the statements the ingester sends.
@@ -88,4 +90,17 @@ describe("vendor ledger query plans at 10,000 rows per table", () => {
   it("the ledger state CHECK rejects an unknown state", async () => {
     await expect(env.DB.prepare("INSERT INTO vendor_cisco_docs (doc_id, url, state) VALUES ('bad', 'u', 'done')").run()).rejects.toThrow(/CHECK/);
   });
+
+  it("the FortiOS candidate key at 130,000 advisories uses idx_advisories_component_ecosystem", async () => {
+    const rows: SeedRow[] = Array.from({ length: 130_000 }, (_, i) => ({
+      id: idFor("P128Q", i),
+      cursor: 3_000_000 + i,
+      ecosystem: i % 3 === 0 ? "product" : "npm",
+      component: i % 3 === 0 ? (i % 9 === 0 ? "fortinet:fortios" : `vendor${i % 5000}:prod${i % 7}`) : `pkg-${i % 4000}`,
+    }));
+    await seedAdvisories(rows);
+    const p = await plan(CANDIDATE_SQL, JSON.stringify([["product", "fortinet:fortios"]]));
+    expect(p).toContain("USING INDEX idx_advisories_component_ecosystem");
+    expect(p).not.toMatch(/SCAN advisories(?! USING)/);
+  }, 600_000);
 });
