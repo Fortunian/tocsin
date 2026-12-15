@@ -122,6 +122,10 @@ names missing ids, `cov-count` prints them with their cause on a `missing sample
 Add the OSV ecosystem name to `ecosystems` in `sources.config_json` of row `osv`, add it to the
 workflow's `ecosystem` options, and run the workflow for it.
 
+## Product history
+
+The `backfill-product` workflow (TCS-129) imports the CVE List v5 history through `/v1/internal/import-product`. Its final batch sets `product_catalog.history_complete = 1` on each enabled product added before the pass started (TCS-138); run the workflow once after this deploy, because a pass that ended before it marked no product.
+
 ## Runtimes
 
 The runtime sources need no workflow. Each one sets its own `sources.coverage_since` after one

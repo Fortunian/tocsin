@@ -1,0 +1,37 @@
+name: import-cisco
+
+# The Cisco CSAF import (TCS-138). Workers egress gets HTTP 403 from
+# cisco.com, so this job reads the Cisco CSAF feed from GitHub Actions and
+# posts the index and the due documents to /v1/internal/import-csaf/vendor-cisco.
+# The sources row vendor-cisco is in import mode (migration 0049): the cron
+# does not fetch cisco.com and reads failed when no index read is newer than
+# config_json.import_max_age_hours (48 h).
+# Vendor requests use the honest user agent tocsin-import, never a browser one.
+# Needs the repo secret TOCSIN_IMPORT_TOKEN (the same value as the worker secret IMPORT_TOKEN).
+# Run it by hand: Actions > import-cisco > Run workflow.
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: import-cisco
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Import the Cisco CSAF feed
+        env:
+          TOCSIN_URL: ${{ vars.TOCSIN_URL || 'https://tocsin.sh' }}
+          IMPORT_TOKEN: ${{ secrets.TOCSIN_IMPORT_TOKEN }}
+        run: node scripts/backfill/csaf-import.mjs --source vendor-cisco --index-url https://www.cisco.com/.well-known/csaf/changes.csv

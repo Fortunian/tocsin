@@ -8,9 +8,13 @@
 // an advisory published before webhooks.max_event_age_days (30) as history.
 // The backfill row (ecosystem "product") is written last, so last_id never
 // passes a record that was not written.
+// The final batch of a pass then marks each product that was in the catalog at
+// the pass start as history_complete (TCS-138), after the backfill row write,
+// so a product is never marked before its last batch is stored.
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Env } from "../env";
+import { markImportedProductsComplete } from "../check/product";
 import { D1_RETRY_DEFAULTS } from "../ingest/d1-retry";
 import { docsOf, keysOf, resolve, type CveAffected } from "../ingest/cvelist";
 import { InvalidAdvisoryError, upsertAdvisory } from "../ingest/upsert";
@@ -100,8 +104,22 @@ route.post(
     }
     const final = b.final === true ? 1 : 0;
     const start = b.start === true ? 1 : 0;
-    const res = await db.prepare(BACKFILL_UPSERT_SQL).bind(ECOSYSTEM, new Date().toISOString(), imported, unchanged, skipped, b.last_id, final, oldest, start).first<{ last_id: string; done_at: string | null }>();
-    return jsonUtf8(c, { ecosystem: ECOSYSTEM, imported, unchanged, skipped, errors, warnings: warnings.slice(0, 20), last_id: res?.last_id ?? b.last_id, done_at: res?.done_at ?? null }, 200, NO_STORE);
+    const now = new Date().toISOString();
+    const res = await db
+      .prepare(BACKFILL_UPSERT_SQL)
+      .bind(ECOSYSTEM, now, imported, unchanged, skipped, b.last_id, final, oldest, start)
+      .first<{ last_id: string; done_at: string | null; started_at: string | null; coverage_since: string | null }>();
+    let productsMarked = 0;
+    if (final === 1) {
+      const startedAt = res?.started_at ?? now;
+      productsMarked = await markImportedProductsComplete(db, res?.coverage_since ?? oldest ?? startedAt, startedAt);
+    }
+    return jsonUtf8(
+      c,
+      { ecosystem: ECOSYSTEM, imported, unchanged, skipped, errors, warnings: warnings.slice(0, 20), last_id: res?.last_id ?? b.last_id, done_at: res?.done_at ?? null, products_marked: productsMarked },
+      200,
+      NO_STORE,
+    );
   },
 );
 
