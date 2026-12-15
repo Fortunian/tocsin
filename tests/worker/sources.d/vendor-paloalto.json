@@ -1,1 +1,1 @@
-{"index_url":"https://security.paloaltonetworks.com/csaf/changes.csv","cursor":"","max_docs_per_tick":20,"max_writes_per_tick":200,"retry_after_s":21600,"max_attempts":5,"d1_retry_attempts":5,"d1_retry_base_ms":1000}
+{"index_url":"https://security.paloaltonetworks.com/json/","doc_url_base":"https://security.paloaltonetworks.com/csaf/","cursor":"","max_docs_per_tick":20,"max_writes_per_tick":200,"retry_after_s":21600,"max_attempts":5,"d1_retry_attempts":5,"d1_retry_base_ms":1000}

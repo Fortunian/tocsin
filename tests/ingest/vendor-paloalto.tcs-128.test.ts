@@ -24,7 +24,7 @@ describe("vendor-paloalto ingester", () => {
     const path = `docs/${cve}.json`;
     const body = csaf({ id: `ID-${cve}`, vendor: "Palo Alto Networks", product: "PAN-OS", cve, affected: [{ pid: "A", version: ">=11.1.2 <11.1.2-h3", range: true }], fixed: [{ pid: "F", version: "11.1.2-h3" }], others: [{ product: "Not In Catalog", pid: "X", version: "1.0" }] });
     const src = await newSource("vendor-paloalto");
-    const fake = fakeFetch([{ path, time: "2026-12-15T05:00:00Z", body }]);
+    const fake = fakeFetch([{ path, time: "2026-12-15T05:00:00Z", body }], "json");
     const first = await vendorPaloalto.run(ctx(src, "vendor-paloalto", fake.fetch));
     expect(first.errors).toEqual([]);
     expect(first.upserted).toBe(1);
@@ -37,7 +37,7 @@ describe("vendor-paloalto ingester", () => {
     expect((await ledger("vendor_paloalto_docs", path))?.state).toBe("ok");
 
     await vendorPaloalto.run(ctx(src, "vendor-paloalto", fake.fetch));
-    const fake2 = fakeFetch([{ path, time: "2026-12-15T06:00:00Z", body }]);
+    const fake2 = fakeFetch([{ path, time: "2026-12-15T06:00:00Z", body }], "json");
     const second = await vendorPaloalto.run(ctx(src, "vendor-paloalto", fake2.fetch));
     expect(second.upserted).toBe(0);
     expect(second.unchanged).toBe(1);
@@ -50,7 +50,7 @@ describe("vendor-paloalto ingester", () => {
     const fake = fakeFetch([
       { path: `bad/${cve}.json`, time: "2026-12-15T05:00:00Z", body: { not: "csaf" } },
       { path: `none/${cve}.json`, time: "2026-12-15T05:00:01Z", body: csaf({ id: `N-${cve}`, vendor: "Palo Alto Networks", product: "Not In Catalog", cve, affected: [{ pid: "A", version: "1.0" }], fixed: [] }) },
-    ]);
+    ], "json");
     const res = await vendorPaloalto.run(ctx(src, "vendor-paloalto", fake.fetch));
     expect(res.upserted).toBe(0);
     expect(res.warnings?.join("\n")).toMatch(/does not parse/);
@@ -63,7 +63,7 @@ describe("vendor-paloalto ingester", () => {
     const cve = freshCve();
     const path = `err/${cve}.json`;
     const src = await newSource("vendor-paloalto");
-    const fake = fakeFetch([{ path, time: "2026-12-15T05:00:00Z", body: null, status: 500 }]);
+    const fake = fakeFetch([{ path, time: "2026-12-15T05:00:00Z", body: null, status: 500 }], "json");
     await vendorPaloalto.run(ctx(src, "vendor-paloalto", fake.fetch, { max_attempts: 2, retry_after_s: 1 }));
     const one = await ledger("vendor_paloalto_docs", path);
     expect(one).toMatchObject({ state: "failed", attempts: 1 });

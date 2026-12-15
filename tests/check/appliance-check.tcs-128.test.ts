@@ -21,7 +21,7 @@ beforeAll(async () => {
   await ensureLedger("vendor_fortinet_docs");
   const src = await newSource("vendor-fortinet");
   const body = csaf({ id: `FG-IR-${cve}`, vendor: "Fortinet", product: "FortiOS", cve, affected: [{ pid: "A", version: "vers:fortios/>=7.4.0|<7.4.3", range: true }], fixed: [{ pid: "F", version: "7.4.3" }] });
-  const res = await vendorFortinet.run(ctx(src, "vendor-fortinet", fakeFetch([{ path: `docs/${cve}.json`, time: "2026-12-15T05:00:00Z", body }]).fetch));
+  const res = await vendorFortinet.run(ctx(src, "vendor-fortinet", fakeFetch([{ path: `docs/${cve}.json`, time: "2026-12-15T05:00:00Z", body }], "rss").fetch));
   expect(res.upserted).toBe(1);
   const rows = await rowsFor(cve);
   expect(rows).toHaveLength(1);

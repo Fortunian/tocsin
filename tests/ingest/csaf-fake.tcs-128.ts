@@ -34,12 +34,16 @@ export interface FakeDoc {
 
 export const INDEX = "https://vendor.fake/csaf/changes.csv";
 
-export function fakeFetch(docs: FakeDoc[]): { fetch: typeof fetch; calls: string[] } {
+export function fakeFetch(docs: FakeDoc[], format: "csv" | "rss" | "json" = "csv"): { fetch: typeof fetch; calls: string[] } {
   const calls: string[] = [];
   const f = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     calls.push(url);
-    if (url === INDEX) return new Response(docs.map((d) => `"${d.path}","${d.time}"`).join("\n"));
+    if (url === INDEX) {
+      if (format === "rss") return new Response(`<?xml version="1.0"?><rss xmlns:csaf="urn:csaf"><channel>${docs.map((d) => `<item><title>${d.path}</title><pubDate>${new Date(d.time).toUTCString()}</pubDate><csaf:link>${new URL(d.path, INDEX).href}</csaf:link></item>`).join("")}</channel></rss>`);
+      if (format === "json") return new Response(JSON.stringify(docs.map((d) => ({ ID: d.path, product: ["PAN-OS"], updated: d.time }))));
+      return new Response(docs.map((d) => `"${d.path}","${d.time}"`).join("\n"));
+    }
     const d = docs.find((x) => url === new URL(x.path, INDEX).href);
     if (!d) return new Response("not found", { status: 404 });
     if (d.status) return new Response("err", { status: d.status });
@@ -49,7 +53,7 @@ export function fakeFetch(docs: FakeDoc[]): { fetch: typeof fetch; calls: string
 }
 
 export function ctx(id: string, kind: string, f: typeof fetch, extra: Record<string, unknown> = {}): IngestContext {
-  return { env, source: { id, kind, config: { index_url: INDEX, d1_retry_base_ms: 1, ...extra } }, now: () => new Date("2026-12-15T10:00:00Z"), fetch: f };
+  return { env, source: { id, kind, config: { index_url: INDEX, doc_url_base: INDEX, d1_retry_base_ms: 1, ...extra } }, now: () => new Date("2026-12-15T10:00:00Z"), fetch: f };
 }
 
 export async function rowsFor(cve: string): Promise<Advisory[]> {

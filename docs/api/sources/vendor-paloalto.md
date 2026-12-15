@@ -1,7 +1,7 @@
 # Source: vendor-paloalto
 
 The `vendor-paloalto` source reads the Palo Alto Networks CSAF 2.0 advisories.
-Index: `https://security.paloaltonetworks.com/csaf/changes.csv` (CSV, one line per document: path, updated time).
+Index: `https://security.paloaltonetworks.com/json/` (JSON array of `{ID, updated, ...}`). Document: `https://security.paloaltonetworks.com/csaf/<ID>` (config `doc_url_base`).
 Format: one CSAF 2.0 JSON document per advisory. `src/ingest/csaf.ts` reads it; `src/ingest/vendor-paloalto.ts` is the seam.
 Cadence: the ingest cron, every 10 minutes (`*/10 * * * *`). A run reads only index lines after the stored cursor.
 It keeps only products that resolve to an enabled `product_catalog` row. Each (CVE, product) becomes one advisory with ecosystem `product` and component `vendor:product`.

@@ -1,7 +1,7 @@
 # Source: vendor-fortinet
 
 The `vendor-fortinet` source reads the Fortinet CSAF 2.0 advisories.
-Index: `https://filestore.fortinet.com/fortiguard/psirt/csaf/changes.csv` (CSV, one line per document: path, updated time).
+Index: `https://filestore.fortinet.com/fortiguard/rss/ir.xml` (RSS, one `<item>` per advisory: `<csaf:link>` is the CSAF document URL, `<pubDate>` its time).
 Format: one CSAF 2.0 JSON document per advisory. `src/ingest/csaf.ts` reads it; `src/ingest/vendor-fortinet.ts` is the seam.
 Cadence: the ingest cron, every 10 minutes (`*/10 * * * *`). A run reads only index lines after the stored cursor.
 It keeps only products that resolve to an enabled `product_catalog` row. Each (CVE, product) becomes one advisory with ecosystem `product` and component `vendor:product`.

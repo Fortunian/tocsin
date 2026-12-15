@@ -255,6 +255,10 @@ export interface CsafSourceSpec {
   id: string;
   table: string;
   indexUrl: string;
+  /** Index shape the vendor publishes: CSAF changes.csv, an RSS feed with csaf:link, or a JSON advisory list. */
+  indexFormat?: "csv" | "rss" | "json";
+  /** Code fallback for config doc_url_base; default is the index URL. */
+  docBase?: string;
 }
 
 const DEFAULTS = {
@@ -275,6 +279,45 @@ export function parseChanges(text: string): { path: string; time: string }[] {
   return out;
 }
 
+const xmlText = (block: string, tag: string): string | null => {
+  const m = new RegExp(`<${tag}[^>]*>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${tag}>`, "i").exec(block);
+  return m ? m[1].trim() : null;
+};
+const isoOf = (t: string): string | null => {
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+/** Fortinet RSS: one `<item>` per advisory; `<csaf:link>` is the CSAF document, `<pubDate>` its time. */
+export function parseRssIndex(text: string): { path: string; time: string }[] {
+  const out: { path: string; time: string }[] = [];
+  for (const m of text.matchAll(/<item\b[\s\S]*?<\/item>/gi)) {
+    const link = xmlText(m[0], "csaf:link");
+    const when = xmlText(m[0], "pubDate") ?? xmlText(m[0], "dc:date") ?? xmlText(m[0], "updated");
+    const time = when ? isoOf(when) : null;
+    if (link && time) out.push({ path: link.replace(/&amp;/g, "&"), time });
+  }
+  return out;
+}
+
+/** Palo Alto JSON list: an array of `{ID, ...}`; the document is `<doc_url_base><ID>`. */
+export function parseJsonIndex(text: string, timeFields: string[]): { path: string; time: string }[] {
+  const body = JSON.parse(text) as unknown;
+  if (!Array.isArray(body)) throw new CsafFormatError("advisory list is not a JSON array");
+  const out: { path: string; time: string }[] = [];
+  for (const row of body) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as Record<string, unknown>;
+    const id = typeof r.ID === "string" ? r.ID : null;
+    const raw = timeFields.map((f) => r[f]).find((v) => typeof v === "string") as string | undefined;
+    const time = raw ? isoOf(raw) : null;
+    if (id && time) out.push({ path: id, time });
+  }
+  return out;
+}
+
+export const JSON_INDEX_TIME_FIELDS = ["updated", "date", "published"];
+
 const sql = (db: D1Database, retry: D1RetryOptions) => <T>(fn: () => Promise<T>) => withD1Retry(fn, retry);
 
 export function csafIngester(spec: CsafSourceSpec): Ingester {
@@ -284,7 +327,8 @@ export function csafIngester(spec: CsafSourceSpec): Ingester {
       const cfg = ctx.source.config;
       const src = ctx.source.id;
       const indexUrl = urlConfig(cfg, src, "index_url", spec.indexUrl);
-      const docBase = urlConfig(cfg, src, "doc_url_base", indexUrl);
+      const docBase = urlConfig(cfg, src, "doc_url_base", spec.docBase ?? indexUrl);
+      const format = spec.indexFormat ?? "csv";
       const maxDocs = posIntConfig(cfg, src, "max_docs_per_tick", DEFAULTS.max_docs_per_tick);
       const cap = posIntConfig(cfg, src, "max_writes_per_tick", DEFAULTS.max_writes_per_tick);
       const maxIndex = posIntConfig(cfg, src, "max_index_rows_per_tick", DEFAULTS.max_index_rows_per_tick);
@@ -299,9 +343,13 @@ export function csafIngester(spec: CsafSourceSpec): Ingester {
       const nowIso = now.toISOString();
       const result: RunResult = { fetched: 0, upserted: 0, unchanged: 0, errors: [], warnings: [] };
 
-      const res = await ctx.fetch(indexUrl, { headers: { accept: "text/csv" } });
+      const accept = format === "rss" ? "application/rss+xml, text/xml" : format === "json" ? "application/json" : "text/csv";
+      const res = await ctx.fetch(indexUrl, { headers: { accept } });
       if (!res.ok) throw new Error(`${src} index HTTP ${res.status} for ${indexUrl}`);
-      const todo = parseChanges(await res.text())
+      const text = await res.text();
+      const entries = format === "rss" ? parseRssIndex(text) : format === "json" ? parseJsonIndex(text, JSON_INDEX_TIME_FIELDS) : parseChanges(text);
+      if (entries.length === 0 && text.trim().length > 0) result.warnings!.push(`${src} index ${indexUrl}: 0 entries read as ${format}`);
+      const todo = entries
         .filter((c) => c.time > cursor)
         .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
       const batch = todo.slice(0, maxIndex);

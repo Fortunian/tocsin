@@ -3,4 +3,4 @@
 import { csafIngester } from "./csaf";
 
 // Code fallback for sources.config_json.index_url of the vendor-paloalto row.
-export const vendorPaloalto = csafIngester({ id: "vendor-paloalto", table: "vendor_paloalto_docs", indexUrl: "https://security.paloaltonetworks.com/csaf/changes.csv" });
+export const vendorPaloalto = csafIngester({ id: "vendor-paloalto", table: "vendor_paloalto_docs", indexUrl: "https://security.paloaltonetworks.com/json/", indexFormat: "json", docBase: "https://security.paloaltonetworks.com/csaf/" });
