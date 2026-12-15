@@ -27,7 +27,7 @@ export const STATUS_SOURCES_SQL =
 // per source, so both are small bounded reads.
 // live_stored, live_skipped and live_counted_at: the daily OSV coverage count (TCS-111).
 export const STATUS_BACKFILL_SQL =
-  "SELECT ecosystem, coverage_since, done_at, imported, unchanged, skipped, live_stored, live_skipped, live_counted_at FROM backfill";
+  "SELECT ecosystem, coverage_since, done_at, imported, unchanged, skipped, live_stored, live_skipped, live_counted_at, live_missing, live_missing_sample FROM backfill";
 export const STATUS_CURSOR_SQL = "SELECT MAX(cursor) AS cursor FROM advisories";
 
 // The landing page data, cached as one KV value under LATEST_KEY (TCS-35).
@@ -132,6 +132,20 @@ export async function loadHome(env: Env): Promise<Home> {
   return home;
 }
 
+// backfill.live_missing_sample is JSON [{id, cause}] written by the daily count;
+// anything else reads as null.
+function missingSample(raw: string | null): { id: string; cause: string }[] | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (!Array.isArray(v)) return null;
+    if (!v.every((x) => typeof x === "object" && x !== null && typeof (x as { id?: unknown }).id === "string" && typeof (x as { cause?: unknown }).cause === "string")) return null;
+    return (v as { id: string; cause: string }[]).map((x) => ({ id: x.id, cause: x.cause }));
+  } catch {
+    return null;
+  }
+}
+
 // One round trip: the enabled sources and the newest feed cursor. The cursor
 // is 0 only when no advisory exists (0 is the feed's start value for since=).
 // With `ledger: true` the same batch also reads one grouped count per ledger
@@ -159,7 +173,7 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
   const data: StatusData = { sources: list, cursor: max === null ? 0 : max };
   if (opts.coverage) {
     const [backfillRes, cfgRes, holdRes] = rest.slice(ledgers.length);
-    const backfill = backfillRes.results as unknown as { ecosystem: string; coverage_since: string | null; done_at: string | null; imported: number; unchanged: number; skipped: number; live_stored: number | null; live_skipped: number | null; live_counted_at: string | null }[];
+    const backfill = backfillRes.results as unknown as { ecosystem: string; coverage_since: string | null; done_at: string | null; imported: number; unchanged: number; skipped: number; live_stored: number | null; live_skipped: number | null; live_counted_at: string | null; live_missing: number | null; live_missing_sample: string | null }[];
     const cfgRow = cfgRes.results[0] as { config_json: string } | undefined;
     let osvEcosystems: string[];
     try {
@@ -175,19 +189,26 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
     const liveBy = new Map(backfill.map((b) => [b.ecosystem, b]));
     const live = (eco: string) => {
       const b = liveBy.get(eco);
-      return { live_stored: b?.live_stored ?? null, live_skipped: b?.live_skipped ?? null, live_counted_at: b?.live_counted_at ?? null };
+      return {
+        live_stored: b?.live_stored ?? null,
+        live_skipped: b?.live_skipped ?? null,
+        live_counted_at: b?.live_counted_at ?? null,
+        live_missing: b?.live_missing ?? null,
+        live_missing_sample: missingSample(b?.live_missing_sample ?? null),
+      };
     };
     data.coverage = [
       // `imported`: the records the latest backfill run of the ecosystem has written or found unchanged.
       // `skipped`: the withdrawn and MAL- ids that run left out on purpose (scripts/launch-check.sh cov-count).
       // `live_stored`, `live_skipped`, `live_counted_at`: the latest daily count (TCS-111), null before the first one.
+      // `live_missing`, `live_missing_sample`: the ids of OSV's list that are neither stored nor skipped, with a cause per sample id.
       ...coverageFor([...osvEcosystems].sort(byEcosystem), rows).map((c) => ({
         ...c,
         imported: seen.get(c.ecosystem) ?? 0,
         skipped: skippedBy.get(c.ecosystem) ?? 0,
         ...live(c.ecosystem),
       })),
-      ...coverageFor([...RUNTIMES], rows).map((c) => ({ ...c, imported: null, skipped: null, live_stored: null, live_skipped: null, live_counted_at: null })),
+      ...coverageFor([...RUNTIMES], rows).map((c) => ({ ...c, imported: null, skipped: null, live_stored: null, live_skipped: null, live_counted_at: null, live_missing: null, live_missing_sample: null })),
     ];
   }
   return data;

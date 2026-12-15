@@ -15,10 +15,12 @@
 #   cov-count    for each OSV ecosystem in /v1/status coverage, the OSV ids Tocsin stores now
 #                (`live_stored`, the daily count of TCS-111) are at least COV_MIN_PCT percent of
 #                the ids in OSV's <eco>/modified_id.csv less the ids the ingest leaves out on
-#                purpose (`live_skipped`: the MAL- ids and the withdrawn ids the backfill left out). An ecosystem with fewer than COV_SMALL_IDS OSV ids
-#                needs every non-skipped id. An ecosystem with no live count FAILs by name.
+#                purpose (`live_skipped`: the MAL- ids and the ids OSV marks withdrawn today). An ecosystem with fewer than COV_SMALL_IDS OSV ids
+#                needs every non-skipped id, less the ids OSV modified after the count (`live_counted_at`).
+#                An ecosystem with no live count, or a live count older than COV_COUNT_MAX_AGE_HOURS, FAILs by name.
 #                It prints `cov-count: <eco> <have> of <want> (<n> OSV ids, <s> skipped, needs <all|N%>;
-#                backfill imported <imported>)`.
+#                backfill imported <imported>)` (plus `; <k> newer than the count` when k > 0), and
+#                `cov-count: <eco> missing sample: <id> (<cause>), ...` when the count names missing ids.
 #
 # With KEYS_CHECK=1 (a one-time operator run after the mail setup, docs/OPERATING.md) it runs one more:
 #   keys-signup  POST /v1/keys for KEYS_CHECK_EMAIL answers 202 with status "sent" (it sends one real mail),
@@ -42,6 +44,7 @@
 #   COVERAGE_CHECK 1 runs the cov- checks        default unset (off)
 #   COV_MIN_PCT    cov-count threshold, percent  default 90
 #   COV_SMALL_IDS  under this many OSV ids, cov-count needs all  default 50
+#   COV_COUNT_MAX_AGE_HOURS  max age of the live count (live_counted_at)  default 36
 #   COV_DJANGO_MIN cov-django minimum count      default 10
 #   OSV_BASE       the OSV export bucket         default https://osv-vulnerabilities.storage.googleapis.com
 #   KEYS_CHECK     1 runs keys-signup            default unset (off)
@@ -60,6 +63,7 @@ MAX_AGE_HOURS="${MAX_AGE_HOURS:-24}"
 COVERAGE_CHECK="${COVERAGE_CHECK:-}"
 COV_MIN_PCT="${COV_MIN_PCT:-90}"
 COV_SMALL_IDS="${COV_SMALL_IDS:-50}"
+COV_COUNT_MAX_AGE_HOURS="${COV_COUNT_MAX_AGE_HOURS:-36}"
 COV_DJANGO_MIN="${COV_DJANGO_MIN:-10}"
 OSV_BASE="${OSV_BASE:-https://osv-vulnerabilities.storage.googleapis.com}"
 OSV_BASE="${OSV_BASE%/}"
@@ -75,7 +79,7 @@ for tool in curl jq; do
     exit 1
   fi
 done
-for knob in MAX_AGE_HOURS COV_MIN_PCT COV_SMALL_IDS COV_DJANGO_MIN; do
+for knob in MAX_AGE_HOURS COV_MIN_PCT COV_SMALL_IDS COV_COUNT_MAX_AGE_HOURS COV_DJANGO_MIN; do
   if ! [[ "${!knob}" =~ ^[0-9]+$ ]]; then
     echo "FAIL preflight: $knob must be a whole number, got '${!knob}'"
     exit 1
@@ -233,18 +237,35 @@ if [[ "$COVERAGE_CHECK" == "1" ]]; then
   # the ids the ingest leaves out on purpose (`live_skipped`: MAL- and withdrawn).
   # Those ids are in the CSV and in `live_skipped`, so they are not filtered here.
   # The backfill run counter `imported` is printed, never used. A missing live
-  # count (an older worker, or no count yet) is not 0: the ecosystem FAILs.
+  # count (an older worker, or no count yet) is not 0: the ecosystem FAILs. A
+  # count older than COV_COUNT_MAX_AGE_HOURS FAILs with its age: the daily job
+  # (41 4 * * *) has stopped writing it. Fields are split on the unit separator
+  # (0x1f), so an empty field stays in its place.
   if ! get "/v1/status"; then
     fail cov-count "$REASON"
   else
     jq -r '.coverage[]? | select(.imported != null)
       | def num: if type == "number" then tostring else "" end;
-      "\(.ecosystem)\t\(.live_stored | num)\t\(.live_skipped | num)\t\(.imported)"' "$BODY_FILE" >"$WORK/cov.tsv"
+      def epoch: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | try (fromdateiso8601 | tostring) catch "") else "" end;
+      [.ecosystem, (.live_stored | num), (.live_skipped | num), (.imported | tostring),
+       (.live_counted_at // ""), (.live_counted_at | epoch),
+       ((.live_missing_sample // []) | map("\(.id) (\(.cause))") | join(", "))]
+      | join("\u001f")' "$BODY_FILE" >"$WORK/cov.tsv"
     short=()
+    now_s="$(date -u +%s)"
     if [[ ! -s "$WORK/cov.tsv" ]]; then short+=("no OSV ecosystem in /v1/status coverage"); fi
-    while IFS=$'\t' read -r eco have skipped imported; do
+    while IFS=$'\x1f' read -r eco have skipped imported counted_at counted_s sample; do
       if [[ -z "$have" || -z "$skipped" ]]; then
         short+=("$eco (no live count in /v1/status)")
+        continue
+      fi
+      if [[ -z "$counted_s" ]]; then
+        short+=("$eco (no valid live count time: ${counted_at:-null})")
+        continue
+      fi
+      age_h=$(((now_s - counted_s) / 3600))
+      if (( now_s - counted_s > COV_COUNT_MAX_AGE_HOURS * 3600 )); then
+        short+=("$eco (live count is $age_h hours old, counted $counted_at; max $COV_COUNT_MAX_AGE_HOURS)")
         continue
       fi
       csv_url="$OSV_BASE/$(jq -rn --arg e "$eco" '$e | @uri')/modified_id.csv"
@@ -256,14 +277,21 @@ if [[ "$COVERAGE_CHECK" == "1" ]]; then
       want=$((osv - skipped))
       # A CSV older than the count can list fewer ids than the count skipped.
       if (( want < 0 )); then want=0; fi
+      newer_note=""
       if (( osv < COV_SMALL_IDS )); then
         needs="all"
-        (( have >= want )) || short+=("$eco $have of $want (backfill $imported)")
+        # An id OSV modified after the count may be new since then: the count
+        # could not see it. Times are ISO 8601 UTC; the first 19 characters
+        # compare as seconds.
+        newer="$(awk -F, -v c="${counted_at:0:19}" 'NF >= 2 && substr($1, 1, 19) > c { n++ } END { print n + 0 }' "$WORK/ids.csv")"
+        if (( newer > 0 )); then newer_note="; $newer newer than the count"; fi
+        (( have >= want - newer )) || short+=("$eco $have of $want (backfill $imported)")
       else
         needs="${COV_MIN_PCT}%"
         (( have * 100 >= want * COV_MIN_PCT )) || short+=("$eco $have of $want (backfill $imported)")
       fi
-      echo "cov-count: $eco $have of $want ($osv OSV ids, $skipped skipped, needs $needs; backfill imported $imported)"
+      echo "cov-count: $eco $have of $want ($osv OSV ids, $skipped skipped, needs $needs; backfill imported $imported$newer_note)"
+      if [[ -n "$sample" ]]; then echo "cov-count: $eco missing sample: $sample"; fi
     done <"$WORK/cov.tsv"
     if [[ ${#short[@]} -eq 0 ]]; then
       ok cov-count

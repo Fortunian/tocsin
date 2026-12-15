@@ -87,11 +87,17 @@ the release docs of one request.
 
 - `GET /v1/status`: `coverage[]` has one item per OSV ecosystem with `complete`, `imported` and
   `skipped` (the withdrawn and MAL- ids the run left out; `null` on a runtime row), and the
-  daily live count (TCS-111): `live_stored` (distinct OSV ids stored now, backfill plus the
-  incremental cron), `live_skipped` (the `MAL-` ids in OSV's current CSV, plus
-  the withdrawn part of `skipped`: `skipped` less the `MAL-` ids now, floor 0) and `live_counted_at`.
+  daily live count (TCS-111, TCS-130): `live_stored` (the ids of OSV's current CSV that are stored
+  now, backfill plus the incremental cron), `live_skipped` (the `MAL-` ids in OSV's current CSV,
+  plus the ids of that CSV that OSV marks withdrawn today), `live_missing` (the ids of that CSV
+  that are neither stored nor skipped), `live_missing_sample` (the first missing ids, newest first,
+  each with a cause: `gap`, `rejected`, `not_found` or `unchecked`) and `live_counted_at`.
   The daily cron `41 4 * * *` (`src/cron/osv-coverage-count.ts`) writes them to the `backfill`
-  row of each enabled ecosystem that has one, and overwrites them on every run.
+  row of each enabled ecosystem that has one, and overwrites them on every run. It learns that an
+  id is withdrawn from one OSV API read per not-stored id, kept in the ledger `osv_id_checks`
+  (migration 0038) for `osv.coverage.recheck_days` (30), at most
+  `osv.coverage.check_max_per_ecosystem` (40) reads per ecosystem per run. Until an id is read,
+  it is missing with cause `unchecked`, never skipped. The backfill `skipped` figure is not used.
 - `/status`: the Coverage table.
 - `GET /v1/internal/import/<eco>` with the bearer token: the raw `backfill` row.
 
@@ -106,8 +112,10 @@ Set the repo variable `COVERAGE_CHECK_ENABLED=1`. The `launch-check` workflow th
 `cov-count` compares `live_stored` with the ids in OSV's `<eco>/modified_id.csv` less the ecosystem's
 `live_skipped` count, and prints the backfill `imported` figure beside them. It needs `COV_MIN_PCT`
 percent (default 90); an ecosystem with fewer than `COV_SMALL_IDS` OSV ids (default 50) needs every
-non-skipped id. An ecosystem with no live count yet FAILs by name. A withdrawn id that the backfill
-left out is in `live_skipped`, so it does not count as missing.
+non-skipped id, less the ids OSV modified after `live_counted_at`. An ecosystem with no live count
+yet, or with a live count older than `COV_COUNT_MAX_AGE_HOURS` (default 36), FAILs by name. An id
+that OSV marks withdrawn is in `live_skipped`, so it does not count as missing. When the count
+names missing ids, `cov-count` prints them with their cause on a `missing sample` line.
 
 ## Add an ecosystem
 

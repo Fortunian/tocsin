@@ -1,20 +1,20 @@
-// TCS-111: the daily OSV coverage count. It writes live_stored (distinct OSV
-// ids stored now, backfill plus incremental cron) and live_skipped (the MAL-
-// ids in OSV's current modified_id.csv plus the withdrawn part of the backfill
-// skipped count) to the
-// backfill row of each enabled ecosystem. OSV is the test-mode fake of the
+// TCS-111: the daily OSV coverage count. It writes live_stored (the OSV ids
+// of today's CSV stored now, backfill plus incremental cron) and live_skipped
+// (the MAL- ids in OSV's current modified_id.csv plus the ids OSV marks
+// withdrawn, TCS-130) to the backfill row of each enabled ecosystem. OSV is the test-mode fake of the
 // seam (tests/ingest/osv-fake.ts): 0 network calls. Every id is SYNTHETIC.
 import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/index";
-import { LIVE_STORED_SQL, liveSkipped, runOsvCoverageCount } from "../../src/cron/osv-coverage-count";
+import { runOsvCoverageCount } from "../../src/cron/osv-coverage-count";
 import { DELIVERY_RETENTION_AUDIT_KEY } from "../../src/cron/deliveries-retention";
 import { DELIVERY_RETENTION_CRON } from "../../src/cron/run";
 import { countCsvIds, OsvFormatError, OsvHttpError } from "../../src/ingest/osv-client";
 import type { AdvisoryInput } from "../../src/ingest/types";
 import { upsertAdvisory } from "../../src/ingest/upsert";
-import { createOsvFake, type CsvRow, FAKE_CSV_BASE } from "../ingest/osv-fake";
+import { osvRecord } from "../backfill/zip-fixture.tcs-32";
+import { createOsvFake, type CsvRow, FAKE_API_BASE, FAKE_CSV_BASE, type FakeRecord } from "../ingest/osv-fake";
 
 const NOW = new Date("2026-12-12T04:41:00.000Z");
 
@@ -38,8 +38,9 @@ function doc(ecosystem: string, component: string, sourceId: string, source = "o
 const put = (d: AdvisoryInput) => upsertAdvisory(env.DB, d, { source: d.sources[0].source, source_id: d.sources[0].source_id });
 
 const rows = (ecosystem: string, list: string[]): CsvRow[] => list.map((id) => ({ ecosystem, modified: "2026-10-01T00:00:00Z", id }));
-const csvFake = (extra: CsvRow[], failEco?: string) => {
-  const fake = createOsvFake([], { extraRows: extra });
+// `records` (TCS-130): the OSV API records the count's per-id check reads; each one is also a CSV row.
+const csvFake = (extra: CsvRow[], failEco?: string, records: FakeRecord[] = []) => {
+  const fake = createOsvFake(records, { extraRows: extra });
   const calls: string[] = [];
   const fetchFn = (async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -51,7 +52,7 @@ const csvFake = (extra: CsvRow[], failEco?: string) => {
 };
 
 async function config(ecosystems: string[]): Promise<void> {
-  await env.DB.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems, csv_base: FAKE_CSV_BASE })).run();
+  await env.DB.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems, csv_base: FAKE_CSV_BASE, api_base: FAKE_API_BASE })).run();
 }
 async function backfillRow(eco: string, imported: number, skipped: number): Promise<void> {
   await env.DB.prepare("INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped) VALUES (?, '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?)")
@@ -127,27 +128,21 @@ describe("runOsvCoverageCount", () => {
     expect(await runOsvCoverageCount(env, NOW, fetchFn)).toEqual({ counted: 3 });
 
     expect(await row("Debian")).toEqual({ ecosystem: "Debian", imported: 1, skipped: 0, live_stored: 1, live_skipped: 0, live_counted_at: NOW.toISOString() });
-    // npm: 3 MAL- ids in the CSV now, backfill skipped 223, so 220 withdrawn: live_skipped 223.
-    expect(await row("npm")).toEqual({ ecosystem: "npm", imported: 1, skipped: 223, live_stored: 2, live_skipped: 223, live_counted_at: NOW.toISOString() });
+    // npm: 3 MAL- ids in the CSV now and no withdrawn id: live_skipped 3. The backfill skipped 223 is not read (TCS-130).
+    expect(await row("npm")).toEqual({ ecosystem: "npm", imported: 1, skipped: 223, live_stored: 2, live_skipped: 3, live_counted_at: NOW.toISOString() });
     expect(await row("PyPI")).toEqual({ ecosystem: "PyPI", imported: 1, skipped: 0, live_stored: 1, live_skipped: 1, live_counted_at: NOW.toISOString() });
   });
 
-  it("live_skipped holds the withdrawn ids the backfill left out (TCS-91 Pub: 14 ids, 2 withdrawn, 0 MAL-)", async () => {
+  it("live_skipped holds the ids OSV marks withdrawn (TCS-91 Pub: 14 ids, 2 withdrawn, 0 MAL-)", async () => {
     await config(["Pub"]);
     await backfillRow("Pub", 12, 2);
     for (let i = 0; i < 12; i += 1) await put(doc("Pub", `tcs111-pub-${i}`, `GHSA-tcs1-11pb-${String(i).padStart(4, "0")}`));
-    const ids = Array.from({ length: 14 }, (_, i) => `GHSA-tcs1-11pb-${String(i).padStart(4, "0")}`);
-    const { fetchFn } = csvFake(rows("Pub", ids));
+    const ids = Array.from({ length: 12 }, (_, i) => `GHSA-tcs1-11pb-${String(i).padStart(4, "0")}`);
+    // TCS-130: the 2 withdrawn ids come from OSV (the record's withdrawn field), not from the backfill figure.
+    const withdrawn = ["GHSA-tcs1-11pb-0012", "GHSA-tcs1-11pb-0013"].map((id) => osvRecord(id, "Pub", `tcs111-pub-${id.slice(-2)}`, { withdrawn: true }) as FakeRecord);
+    const { fetchFn } = csvFake(rows("Pub", ids), undefined, withdrawn);
     await runOsvCoverageCount(env, NOW, fetchFn);
     expect(await row("Pub")).toMatchObject({ live_stored: 12, live_skipped: 2 });
-  });
-
-  it("liveSkipped: the MAL- ids now plus the backfill skipped ids that are not MAL-, floor 0", () => {
-    expect(liveSkipped(0, 2)).toBe(2);
-    expect(liveSkipped(3, 223)).toBe(223);
-    // More MAL- ids now than the backfill skipped in all: the withdrawn part is 0, never negative.
-    expect(liveSkipped(5, 2)).toBe(5);
-    expect(liveSkipped(0, 0)).toBe(0);
   });
 
   it("an enabled ecosystem with no backfill row gets no row and no fetch", async () => {
@@ -184,26 +179,6 @@ describe("runOsvCoverageCount", () => {
     const second = await env.DB.prepare("SELECT ecosystem, live_stored, live_skipped FROM backfill ORDER BY ecosystem").all();
     expect(second.results).toEqual(first.results);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM backfill").first<{ n: number }>()).toEqual({ n: 3 });
-  });
-
-  it("EXPLAIN QUERY PLAN of the stored count on 2,000 seeded docs: both indexes, no SCAN", async () => {
-    const ins: D1PreparedStatement[] = [];
-    for (let i = 0; i < 2000; i += 1) {
-      const eco = i % 2 === 0 ? "npm" : "Debian";
-      const id = `tcs111plan${String(i).padStart(6, "0")}`;
-      ins.push(
-        env.DB.prepare("INSERT INTO advisories (id, ecosystem, component, published_at, modified_at, doc_json, cursor) VALUES (?, ?, 'c', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', '{}', ?)").bind(id, eco, 900000 + i),
-        env.DB.prepare("INSERT INTO advisory_sources (source, source_id, advisory_id) VALUES ('osv', ?, ?)").bind(eco === "Debian" ? `DSA-tcs111-${i}#Debian:12/c` : `GHSA-tcs111-${i}`, id),
-      );
-    }
-    for (let i = 0; i < ins.length; i += 500) await env.DB.batch(ins.slice(i, i + 500));
-    await env.DB.prepare("ANALYZE").run();
-    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${LIVE_STORED_SQL}`).bind("npm").all<{ detail: string }>();
-    const details = plan.results.map((r) => r.detail);
-    expect(details.some((d) => /SEARCH a USING (COVERING )?INDEX idx_advisories_ecosystem_cursor \(ecosystem=\?\)/.test(d)), details.join(" | ")).toBe(true);
-    expect(details.some((d) => /SEARCH s USING INDEX idx_advisory_sources_advisory_id \(advisory_id=\?\)/.test(d)), details.join(" | ")).toBe(true);
-    expect(details.filter((d) => d.startsWith("SCAN")), details.join(" | ")).toEqual([]);
-    expect(await env.DB.prepare(LIVE_STORED_SQL).bind("npm").first<{ n: number }>()).toEqual({ n: 1000 });
   });
 });
 
