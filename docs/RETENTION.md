@@ -16,7 +16,7 @@ Kept forever. One row per `(cve, advisory_id)`: every CVE id of an advisory, wri
 
 ## sources
 
-A fixed set of rows (12 today: the 10 ingesters `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
+A fixed set of rows (13 today: the 11 ingesters `cvelist`, `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
 
 ## backfill
 
@@ -163,3 +163,11 @@ One key: the audit record of the last `social_posts` retention run, `{ran_at, cu
 ## KV `social:fake:` keys (CURSORS namespace)
 
 Test only: the X fake (`src/social/fake.ts`) writes `social:fake:calls` with a 3,600 s TTL; tests write `social:fake:mode` and `social:fake:body`. Production never writes them (the fake is selected only by `SOCIAL_TRANSPORT=fake` in vitest.config.ts). No delete job.
+
+## product_catalog
+
+The product catalog (TCS-124): one row per watched product, keyed by the CPE id `vendor:product`. A fixed reference set (20 rows from migration 0039); a new product is a new migration row, and a product leaves by `enabled = 0`, never by a delete. It does not grow with traffic. No delete job.
+
+## product_aliases
+
+The names that resolve to a `product_catalog` row (TCS-124), about 70 rows: the catalog id, the names a user types, and one `cna vendor|cna product` pair per real CVE record read. Fixed reference rows, written only by migrations. No delete job.
