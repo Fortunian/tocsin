@@ -136,6 +136,18 @@ describe("FakeMailer (TCS-139)", () => {
     expect(await readFakeOutbox(env.CURSORS, to)).toHaveLength(4);
   });
 
+  it("same key, other payload -> 409 invalid_idempotent_request (like Resend), no new outbox entry", async () => {
+    const to = `seam-${crypto.randomUUID()}@example.test`;
+    const key = crypto.randomUUID();
+    const m = new FakeMailer(env.CURSORS);
+    await m.send({ ...MSG, to, idempotencyKey: key });
+    const err = (await m.send({ ...MSG, to, text: `${MSG.text}\nother`, idempotencyKey: key }).catch((e: unknown) => e)) as MailSendError;
+    expect(err).toBeInstanceOf(MailSendError);
+    expect(err.status).toBe(409);
+    expect(err.code).toBe("invalid_idempotent_request");
+    expect(await readFakeOutbox(env.CURSORS, to)).toHaveLength(1);
+  });
+
   it("a send the fake fails does not burn the key", async () => {
     const to = `seam-${crypto.randomUUID()}@example.test`;
     const key = crypto.randomUUID();

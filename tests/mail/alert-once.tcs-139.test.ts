@@ -2,8 +2,8 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../../src/env";
 import { getSettingInt, getSettingIntList } from "../../src/lib/settings";
-import { ALERT_CLAIM_SQL, ALERT_DELIVERED_SQL, FALLBACK_ALERTS_LEASE_SECONDS, sendAlertEmails } from "../../src/mail/alerts";
-import { readFakeOutbox } from "../../src/mail/fake";
+import { ALERT_CLAIM_SQL, ALERT_DELIVERED_SQL, ALERT_GROUP_CLAIM_SQL, FALLBACK_ALERTS_LEASE_SECONDS, sendAlertEmails } from "../../src/mail/alerts";
+import { FakeMailer, readFakeOutbox } from "../../src/mail/fake";
 import { mailboxOf } from "../../src/mail/mailbox";
 import { MailSendError, type MailMessage, type Mailer } from "../../src/mail/send";
 import { sha256Hex } from "../../src/middleware/auth";
@@ -281,6 +281,67 @@ describe("TCS-139 exactly-once alert send", () => {
     expect(await rowsOf(list)).toEqual([
       expect.objectContaining({ status: "pending", attempt: 1, last_error: "mail_send", send_key: null, next_at: new Date(now.getTime() + backoff[0] * 1000).toISOString() }),
     ]);
+  });
+
+  it("mixed attempts + ambiguous send: the keyed group is re-sent whole, so no row is delivered without a mail", async () => {
+    // Refute review finding 1. Rows with attempt 0 and 1 in one claim get
+    // different backoff next_at values after an ambiguous failure, but keep one
+    // send_key. The re-send must carry every row of that key; else the part
+    // due later is answered 409 invalid_idempotent_request (the fake mirrors
+    // Resend) and marked delivered with no mail that held it.
+    const backoff = await getSettingIntList(env.DB, "webhooks.backoff_seconds", FALLBACK_BACKOFF_SECONDS);
+    expect(backoff.length).toBeGreaterThanOrEqual(2);
+    expect(backoff[1]).toBeGreaterThan(backoff[0]);
+    const now = new Date(Date.UTC(2044, 2, 2, 8, 0, 0));
+    const key = await seedEmailKey();
+    const { list, ids } = await seedDueList(key.id, now, 1);
+    const adv = await seedAdvisory({ component: uid("comp139") });
+    await insertDelivery({ watchlist_id: list, advisory_id: adv.id, cursor: adv.cursor, status: "pending", attempt: 1, next_at: new Date(now.getTime() - 1000).toISOString() });
+    const all = [...ids, adv.id];
+
+    // First send: a network error before the provider (ambiguous); then the env fake.
+    const inner = new FakeMailer(env.CURSORS);
+    let first = true;
+    const mailer: Mailer = {
+      async send(msg) {
+        if (first) {
+          first = false;
+          throw new TypeError("network connection lost");
+        }
+        await inner.send(msg);
+      },
+    };
+
+    await sendAlertEmails(env as unknown as Env, now, { mailer, clock: () => now, sleep: noSleep });
+    const mid = await rowsOf(list);
+    expect(new Set(mid.map((r) => r.send_key)).size).toBe(1);
+    expect(new Set(mid.map((r) => r.next_at)).size).toBe(2);
+
+    // Only the attempt-0 row is due here; the whole group goes out.
+    const t2 = new Date(now.getTime() + (backoff[0] + 1) * 1000);
+    await sendAlertEmails(env as unknown as Env, t2, { mailer, clock: () => t2, sleep: noSleep });
+    // Past the attempt-1 backoff: nothing is left to send.
+    const t3 = new Date(now.getTime() + (backoff[1] + 1) * 1000);
+    await sendAlertEmails(env as unknown as Env, t3, { mailer, clock: () => t3, sleep: noSleep });
+
+    const box = await readFakeOutbox(env.CURSORS, key.email);
+    expect(box).toHaveLength(1);
+    for (const id of all) expect(box[0].text).toContain(encodeURIComponent(id));
+    expect((await rowsOf(list)).map((r) => r.status)).toEqual(["delivered", "delivered"]);
+  });
+
+  it("the group claim takes nothing while a row of the key is 'sending' under a live lease", async () => {
+    const lease = await getSettingInt(env.DB, "mail.alerts_lease_seconds", FALLBACK_ALERTS_LEASE_SECONDS);
+    const now = new Date(Date.UTC(2044, 2, 5, 8, 0, 0));
+    const key = await seedEmailKey();
+    const { list, ids } = await seedDueList(key.id, now, 2);
+    const live = new Date(now.getTime() + lease * 1000).toISOString();
+    await env.DB.prepare("UPDATE deliveries SET send_key = 'k-live-139' WHERE watchlist_id = ?").bind(list).run();
+    await env.DB.prepare("UPDATE deliveries SET status = 'sending', next_at = ? WHERE watchlist_id = ? AND advisory_id = ?").bind(live, list, ids[0]).run();
+
+    const { results } = await env.DB.prepare(ALERT_GROUP_CLAIM_SQL).bind(list, now.toISOString(), live).all();
+
+    expect(results).toHaveLength(0);
   });
 
   it("an already_sent answer (409 invalid_idempotent_request) marks the rows delivered without a second mail", async () => {

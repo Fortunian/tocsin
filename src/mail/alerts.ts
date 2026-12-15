@@ -73,18 +73,26 @@ WHERE watchlist_id = ?1 AND advisory_id IN (
   AND EXISTS (SELECT 1 FROM watchlists w WHERE w.id = ?1 AND w.delivery = 'email' AND w.paused_at IS NULL)
 RETURNING advisory_id, attempt, affected_json`;
 
-// TCS-139: claims the due rows of ONE stored send_key of the list (pending, or
-// sending with an ended lease). The mail of that group is re-sent with the same
-// key, so the provider dedups it. The inner read walks
+// TCS-139: claims ONE stored send_key group of the list, once any row of it is
+// due. It takes EVERY open row of that key (pending at any next_at, or
+// sending with an ended lease), so each send under one key carries the same
+// rows: a group whose rows got split next_at values (retries per attempt) is
+// never re-sent as a part, and a provider 409 invalid_idempotent_request
+// always refers to a mail that held these rows. If any row of the key is
+// 'sending' under a live lease, nothing is claimed. The reads walk
 // idx_deliveries_watchlist_status_next_at within one list, like ALERT_CLAIM_SQL.
 // A group is never larger than mail.alerts_max_items: it was stamped from one claim.
 // ?1 watchlist_id, ?2 now ISO, ?3 lease end ISO.
-export const ALERT_GROUP_CLAIM_SQL = `UPDATE deliveries SET status = 'sending', next_at = ?3
-WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2
-  AND send_key = (
+export const ALERT_GROUP_CLAIM_SQL = `WITH k AS (
     SELECT send_key FROM deliveries
     WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2 AND send_key IS NOT NULL
     ORDER BY status, next_at LIMIT 1)
+UPDATE deliveries SET status = 'sending', next_at = ?3
+WHERE watchlist_id = ?1 AND status IN ('pending', 'sending')
+  AND send_key = (SELECT send_key FROM k)
+  AND (status = 'pending' OR next_at <= ?2)
+  AND NOT EXISTS (SELECT 1 FROM deliveries s
+    WHERE s.watchlist_id = ?1 AND s.status = 'sending' AND s.next_at > ?2 AND s.send_key = (SELECT send_key FROM k))
   AND EXISTS (SELECT 1 FROM watchlists w WHERE w.id = ?1 AND w.delivery = 'email' AND w.paused_at IS NULL)
 RETURNING advisory_id, attempt, affected_json, send_key`;
 
