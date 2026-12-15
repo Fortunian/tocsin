@@ -63,6 +63,8 @@ curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"npm"
 
 An OS package list is checked like a runtime: send the release as `alpine` (`3.18`, `v3.18` or `3.18.4`) or `debian` (`12` or `12.5`), and the list text as `os_packages`. The list is the output of `apk list --installed` (Alpine) or `dpkg-query -W -f='${source:Package} ${Version}\n'` (Debian). In JSON, the release goes in `runtimes` and the list at the top level; in multipart, both are form fields. A dependency of an OS list has the ecosystem `Alpine:v3.18` or `Debian:12` and is matched only against advisories of that release. OSV names Alpine and Debian packages by their source package. The Alpine name is the origin from `apk list`. The `dpkg-query` form above gives the source package. `dpkg -l` gives binary names (`libssl3` from `openssl`), and Tocsin has no map from a binary name to its source package. Each `dpkg -l` row is therefore in `skipped` with the reason `binary_package_name` and is never counted as clean. Send the `dpkg-query` form to check a Debian system.
 
+A product is checked with the ecosystem `product`: `{"ecosystem": "product", "name": "nginx", "version": "1.25.3"}`. The name is a catalog product or one of its aliases (`postgres` resolves to `postgresql:postgresql`). The data comes from the `cvelist` source (CVE records from CVEProject/cvelistV5). A name outside the catalog is in `skipped` with the reason `unknown_product`. `coverage` for `product` starts at the `cvelist` source's `coverage_since`.
+
 ```
 curl -F alpine=3.18 --form-string "os_packages=$(apk list --installed)" https://tocsin.sh/v1/check
 curl -F debian=12 --form-string "os_packages=$(dpkg-query -W -f='${source:Package} ${Version}\n')" https://tocsin.sh/v1/check
@@ -178,7 +180,7 @@ Other answers of the key routes: 400 for a bad body or a malformed token, 429 ov
 
 Limits come from your plan row. The free plan, the only plan today, allows 25 watch lists and 2,000 components per list. Over a limit the answer is 403 with the limit in the body: `{"error": "watch list limit reached", "max_watchlists": 25}` or `{"error": "component limit reached", "max_components": 2000}`. A body over 1 MB (`watchlists.max_body_bytes`) answers 413. A list that is not yours answers 404.
 
-Input caps on `POST /v1/watchlists`: `name` is at most 100 characters; every other string is at most 200 characters; `ecosystems` holds at most 20 values, each one of `npm`, `PyPI`, `Go`, `Packagist`, `crates.io`, `RubyGems`, `node`, `php`, `python`, `go`, `deno`, `bun`; `runtimes` holds at most 10 entries; the stored filter is at most 64 KB as JSON. A value over a cap answers 400 and the error names the field. `GET /v1/watchlists` answers at most your plan's watch list count (25 on the free plan).
+Input caps on `POST /v1/watchlists`: `name` is at most 100 characters; every other string is at most 200 characters; `ecosystems` holds at most 20 values, each one of `npm`, `PyPI`, `Go`, `Packagist`, `crates.io`, `RubyGems`, `Maven`, `NuGet`, `Hex`, `Pub`, `Alpine`, `Debian`, `node`, `php`, `python`, `go`, `deno`, `bun`, `product`; `runtimes` holds at most 10 entries; the stored filter is at most 64 KB as JSON. A value over a cap answers 400 and the error names the field. `GET /v1/watchlists` answers at most your plan's watch list count (25 on the free plan).
 
 A key that is not used for 365 days is deleted with its watch lists.
 

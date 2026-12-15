@@ -45,6 +45,12 @@ const COMPARATORS: Record<string, Comparator> = {
   dotted: dottedComparator,
 };
 
+/** Comparator names that are not ecosystems: a product_catalog row names them. */
+const CATALOG_ONLY: ReadonlySet<string> = new Set(["dotted"]);
+
+/** Every ecosystem name a comparator serves (not the catalog-only comparator names). */
+export const COMPARATOR_ECOSYSTEMS: readonly string[] = Object.keys(COMPARATORS).filter((k) => !CATALOG_ONLY.has(k));
+
 /** The comparator a product_catalog row names, or undefined for an unknown name. */
 export function comparatorByName(name: string): Comparator | undefined {
   return Object.hasOwn(COMPARATORS, name) ? COMPARATORS[name] : undefined;

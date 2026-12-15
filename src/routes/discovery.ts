@@ -42,7 +42,7 @@ An empty page returns your own since as next_cursor, so you never lose your plac
 
 ## Filters (all optional)
 
-- ecosystem=<csv>  OSV ecosystem or runtime name, for example node,npm,PyPI
+- ecosystem=<csv>  OSV ecosystem, runtime name or product, for example node,npm,PyPI,product
 - component=<csv>  package or runtime name
 - min_severity=critical|high|medium|low
 - exploited=true   only advisories known to be exploited

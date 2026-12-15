@@ -1,3 +1,4 @@
+import { COMPARATOR_ECOSYSTEMS } from "../check/match";
 import { isMinSeverity, type MinSeverity } from "../feed/query";
 import { DEFAULT_ECOSYSTEMS } from "../ingest/osv";
 import { checkWebhookUrl } from "./webhook-url";
@@ -9,8 +10,18 @@ export const MAX_STRING_CHARS = 200;
 export const MAX_ECOSYSTEMS = 20;
 export const MAX_RUNTIMES = 10;
 export const MAX_FILTER_BYTES = 65_536;
-// The OSV ecosystems we ingest plus the runtime names (CLAUDE.md, Naming).
-export const KNOWN_ECOSYSTEMS: ReadonlySet<string> = new Set([...DEFAULT_ECOSYSTEMS, "node", "php", "python", "go", "deno", "bun"]);
+// The ecosystem every product_catalog row (migration 0039) is stored under.
+export const PRODUCT_ECOSYSTEM = "product";
+// The fallback set: the OSV ecosystems we ingest, the names COMPARATORS serves
+// (runtimes included) and the catalog ecosystem.
+const FALLBACK_ECOSYSTEMS: readonly string[] = [...DEFAULT_ECOSYSTEMS, "node", "php", "python", "go", "deno", "bun"];
+
+/** The known set from COMPARATORS plus DB-driven names (a settings or catalog read); the fallback list always stays in. */
+export function knownEcosystems(dbNames: Iterable<string> = []): ReadonlySet<string> {
+  return new Set([...FALLBACK_ECOSYSTEMS, ...COMPARATOR_ECOSYSTEMS, PRODUCT_ECOSYSTEM, ...dbNames]);
+}
+
+export const KNOWN_ECOSYSTEMS: ReadonlySet<string> = knownEcosystems();
 
 // The stored filter of one watch list (watchlists.filter_json).
 export interface WatchlistFilter {
