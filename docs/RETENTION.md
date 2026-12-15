@@ -171,3 +171,15 @@ The product catalog (TCS-124): one row per watched product, keyed by the CPE id 
 ## product_aliases
 
 The names that resolve to a `product_catalog` row (TCS-124), about 70 rows: the catalog id, the names a user types, and one `cna vendor|cna product` pair per real CVE record read. Fixed reference rows, written only by migrations. No delete job.
+
+## vendor_fortinet_docs
+
+The vendor-fortinet ingest ledger (TCS-128). It has one row per Fortinet PSIRT CSAF document id, with the outcome (`ok`, `empty`, `pending`, `failed`), the attempt count and the next check time. Rows are kept forever, the same as `python_runtime_records`. If a row is deleted, the next index read fetches that document again. The vendor document count sets the limit on the row count: under 10,000 rows in 12 months. No delete job.
+
+## vendor_cisco_docs
+
+The vendor-cisco ingest ledger (TCS-128). It has one row per Cisco PSIRT CSAF document id, with the outcome (`ok`, `empty`, `pending`, `failed`), the attempt count and the next check time. Rows are kept forever, the same as `python_runtime_records`. If a row is deleted, the next index read fetches that document again. The vendor document count sets the limit on the row count: under 10,000 rows in 12 months. No delete job.
+
+## vendor_paloalto_docs
+
+The vendor-paloalto ingest ledger (TCS-128). It has one row per Palo Alto Networks CSAF document id, with the outcome (`ok`, `empty`, `pending`, `failed`), the attempt count and the next check time. Rows are kept forever, the same as `python_runtime_records`. If a row is deleted, the next index read fetches that document again. The vendor document count sets the limit on the row count: under 10,000 rows in 12 months. No delete job.
