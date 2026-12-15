@@ -200,7 +200,7 @@ From a project directory, `npx tocsin watch --upload` uploads the lockfiles ther
 
 ### Watch a server stack
 
-Watch the server products you run (nginx, PostgreSQL, Redis, OpenSSL, ...) and get a webhook when a new advisory affects one.
+Watch the server products you run (nginx, PostgreSQL, Redis, OpenSSL, ...) and get a webhook when a new advisory affects one. Where the product data comes from: [Tocsin for infrastructure](/docs/infrastructure).
 
 1. Find the product names with `GET /v1/products?q=<prefix>`: public, no key. The answer is `{"q", "products": [{"id", "display_name", "family"}]}`, enabled catalog products whose name starts with the prefix, at most 100 (`products.search_page_cap`), with an `ETag` (304 on `If-None-Match`).
 2. Send `POST /v1/watchlists/{id}/stack` with JSON `{"items": [{"product": "nginx", "version": "1.25.3"}], "os": {"release": "debian 12", "packages": ["openssl 3.0.13-1~deb12u1"]}}` (`os` is optional), or a multipart upload with one field named `tocsin.stack.yml`.

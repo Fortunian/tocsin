@@ -48,6 +48,10 @@ Docs: https://tocsin.sh/docs
 
 In Claude Code, `npx tocsin connect --claude-code --hook` adds a `SessionStart` hook that runs the check and prints one line when a session starts.
 
+## Infrastructure
+
+Tocsin also watches products by version (nginx, OpenSSL, network appliances). The data comes from NVD CPE ranges and the CVE List v5 history. See [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
+
 ## Claude Code plugin
 
 The Tocsin plugin for Claude Code installs the skill, the MCP server and the same `SessionStart` hook in one step:

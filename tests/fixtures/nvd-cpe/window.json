@@ -1,0 +1,26 @@
+{
+  "resultsPerPage": 3,
+  "startIndex": 0,
+  "totalResults": 3,
+  "format": "NVD_CVE",
+  "version": "2.0",
+  "timestamp": "2026-12-15T14:50:00.000",
+  "vulnerabilities": [
+    { "cve": { "id": "CVE-2026-91001", "sourceIdentifier": "fixture@example.com", "published": "2026-12-10T10:00:00.000", "lastModified": "2026-12-14T10:00:00.000", "vulnStatus": "Analyzed",
+      "descriptions": [{ "lang": "en", "value": "Fixture: Redis heap overflow." }], "metrics": {},
+      "configurations": [{ "nodes": [{ "operator": "OR", "negate": false, "cpeMatch": [
+        { "vulnerable": true, "criteria": "cpe:2.3:a:redis:redis:*:*:*:*:*:*:*:*", "versionStartIncluding": "7.0.0", "versionEndExcluding": "7.2.6" },
+        { "vulnerable": true, "criteria": "cpe:2.3:a:redis:redis:*:*:*:*:*:*:*:*", "versionEndIncluding": "6.2.16" }
+      ] }] }], "references": [] } },
+    { "cve": { "id": "CVE-2026-91002", "sourceIdentifier": "fixture@example.com", "published": "2026-12-11T10:00:00.000", "lastModified": "2026-12-14T11:00:00.000", "vulnStatus": "Analyzed",
+      "descriptions": [{ "lang": "en", "value": "Fixture: a product outside the catalog." }], "metrics": {},
+      "configurations": [{ "nodes": [{ "operator": "OR", "negate": false, "cpeMatch": [
+        { "vulnerable": true, "criteria": "cpe:2.3:a:0xjacky:nginx_ui:*:*:*:*:*:*:*:*", "versionEndExcluding": "2.0.0" }
+      ] }] }], "references": [] } },
+    { "cve": { "id": "CVE-2026-91003", "sourceIdentifier": "fixture@example.com", "published": "2026-12-12T10:00:00.000", "lastModified": "2026-12-14T12:00:00.000", "vulnStatus": "Rejected",
+      "descriptions": [{ "lang": "en", "value": "Rejected reason: fixture." }], "metrics": {},
+      "configurations": [{ "nodes": [{ "operator": "OR", "negate": false, "cpeMatch": [
+        { "vulnerable": true, "criteria": "cpe:2.3:a:redis:redis:*:*:*:*:*:*:*:*", "versionEndExcluding": "9.0.0" }
+      ] }] }], "references": [] } }
+  ]
+}

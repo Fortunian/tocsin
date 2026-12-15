@@ -58,6 +58,9 @@ ${command('curl "https://tocsin.sh/v1/events?since=0&min_severity=high"')}
 ${command('curl "https://tocsin.sh/v1/check?node=24.22.0&php=8.4.26"')}
 ${command("npx tocsin check")}
 <p>MCP: <a href="https://mcp.tocsin.sh/mcp">https://mcp.tocsin.sh/mcp</a></p>
+<h2 id="infrastructure">Tocsin for infrastructure</h2>
+<p>Watch the products you run, such as nginx or OpenSSL, by version. <a href="/docs/infrastructure">How it works</a>.</p>
+${command('curl -X POST "https://tocsin.sh/v1/watchlists/<id>/stack" -H "Authorization: Bearer <key>"')}
 <h2>Latest</h2>
 ${renderFreshness(freshness, nowMs)}
 ${latestTable(rows)}

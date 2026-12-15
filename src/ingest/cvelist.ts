@@ -63,7 +63,7 @@ interface CveVersion {
   changes?: { at?: string; status?: string }[];
 }
 
-interface CveAffected {
+export interface CveAffected {
   vendor?: string;
   product?: string;
   cpes?: string[];
@@ -94,7 +94,7 @@ function changesOf(body: unknown): { fetchTime: string; changes: Change[] } {
 
 const norm = (s: string) => s.trim().toLowerCase();
 
-function keysOf(a: CveAffected): string[] {
+export function keysOf(a: CveAffected): string[] {
   const keys: string[] = [];
   if (typeof a.vendor === "string" && typeof a.product === "string") keys.push(`${norm(a.vendor)}|${norm(a.product)}`);
   for (const cpe of a.cpes ?? []) {
@@ -150,7 +150,7 @@ function severityOf(cna: Record<string, unknown>): { score?: number; label: Seve
   return { label: "unknown" };
 }
 
-function docsOf(record: unknown, resolved: Map<string, string>, warnings: string[]): { doc: AdvisoryInput; sourceId: string }[] {
+export function docsOf(record: unknown, resolved: Map<string, string>, warnings: string[]): { doc: AdvisoryInput; sourceId: string }[] {
   const r = record as { cveMetadata?: Record<string, unknown>; containers?: { cna?: Record<string, unknown> } } | null;
   const meta = r?.cveMetadata ?? {};
   const cna = r?.containers?.cna;
@@ -212,7 +212,7 @@ async function getJson(f: typeof fetch, url: string): Promise<unknown> {
   return res.json();
 }
 
-async function resolve(db: D1Database, keys: string[], retry: D1RetryOptions): Promise<Map<string, string>> {
+export async function resolve(db: D1Database, keys: string[], retry: D1RetryOptions): Promise<Map<string, string>> {
   if (keys.length === 0) return new Map();
   const { results } = await withD1Retry(() => db.prepare(CVELIST_SQL.resolve).bind(JSON.stringify([...new Set(keys)])).all<{ alias: string; id: string }>(), retry);
   return new Map(results.map((r) => [r.alias, r.id]));
