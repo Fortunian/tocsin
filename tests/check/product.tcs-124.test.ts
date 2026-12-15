@@ -98,7 +98,7 @@ describe("POST /v1/check with ecosystem product (TCS-124 T6)", async () => {
       checked: number;
       affected: { advisory_id: string; fixed_in: string | null; dependency: { name: string } }[];
       skipped: { reason: string; dependency?: { name: string } }[];
-      coverage: { ecosystem: string; since: string | null; complete: boolean }[];
+      coverage: { ecosystem: string; product?: string; since: string | null; complete: boolean }[];
     };
   }
 
@@ -110,9 +110,12 @@ describe("POST /v1/check with ecosystem product (TCS-124 T6)", async () => {
     const r = await check("192.0.2.124", [{ ecosystem: "product", name: "Postgres", version: "16.2" }]);
     expect(r.checked).toBe(1);
     expect(r.affected.map((a) => [a.advisory_id, a.fixed_in])).toEqual([[ADV, "16.5"]]);
-    const cov = r.coverage.find((c) => c.ecosystem === "product");
+    // TCS-138: coverage is per product. postgresql:postgresql has no imported
+    // history, so its entry is complete: false (it was `true` here before,
+    // which read every product as complete from the cvelist delta alone).
+    const cov = r.coverage.find((c) => c.ecosystem === "product" && c.product === "postgresql:postgresql");
     expect(cov?.since).toBe("2026-12-15T03:26:44.333Z");
-    expect(cov?.complete).toBe(true);
+    expect(cov?.complete).toBe(false);
   });
 
   it("does not return the advisory for the fixed version", async () => {
