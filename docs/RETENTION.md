@@ -171,3 +171,15 @@ The product catalog (TCS-124): one row per watched product, keyed by the CPE id 
 ## product_aliases
 
 The names that resolve to a `product_catalog` row (TCS-124), about 70 rows: the catalog id, the names a user types, and one `cna vendor|cna product` pair per real CVE record read. Fixed reference rows, written only by migrations. No delete job.
+
+## vendor_cisco_docs
+
+The Cisco CSAF document ledger (TCS-128): one row per document in the vendor index. Rows are updated in place, never appended, so the table is bounded by the vendor's own advisory count (under 10,000 rows in 12 months). A withdrawn document keeps its last state. No delete job.
+
+## vendor_fortinet_docs
+
+The Fortinet CSAF document ledger (TCS-128): one row per document in the vendor index. Rows are updated in place, never appended, so the table is bounded by the vendor's own advisory count (under 10,000 rows in 12 months). A withdrawn document keeps its last state. No delete job.
+
+## vendor_paloalto_docs
+
+The Palo Alto Networks CSAF document ledger (TCS-128): one row per document in the vendor index. Rows are updated in place, never appended, so the table is bounded by the vendor's own advisory count (under 10,000 rows in 12 months). A withdrawn document keeps its last state. No delete job.
