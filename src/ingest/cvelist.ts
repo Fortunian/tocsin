@@ -218,6 +218,19 @@ async function resolve(db: D1Database, keys: string[], retry: D1RetryOptions): P
   return new Map(results.map((r) => [r.alias, r.id]));
 }
 
+// One CVE 5 record to its catalog docs: one alias read, then the same docsOf
+// the cron uses. The product backfill route (TCS-129) calls this.
+export async function normalizeCveRecord(
+  db: D1Database,
+  record: unknown,
+  warnings: string[],
+  retry: D1RetryOptions,
+): Promise<{ doc: AdvisoryInput; sourceId: string }[]> {
+  const affected = ((record as { containers?: { cna?: { affected?: unknown } } })?.containers?.cna?.affected ?? []) as CveAffected[];
+  const resolved = await resolve(db, (Array.isArray(affected) ? affected : []).flatMap(keysOf), retry);
+  return docsOf(record, resolved, warnings);
+}
+
 export const cvelist: Ingester = {
   id: "cvelist",
   async run(ctx: IngestContext): Promise<RunResult> {
@@ -244,9 +257,7 @@ export const cvelist: Ingester = {
       try {
         const record = await getJson(ctx.fetch, change.githubLink);
         result.fetched += 1;
-        const affected = ((record as { containers?: { cna?: { affected?: unknown } } })?.containers?.cna?.affected ?? []) as CveAffected[];
-        const resolved = await resolve(db, (Array.isArray(affected) ? affected : []).flatMap(keysOf), retry);
-        for (const { doc, sourceId } of docsOf(record, resolved, result.warnings!)) {
+        for (const { doc, sourceId } of await normalizeCveRecord(db, record, result.warnings!, retry)) {
           const outcome = await withD1Retry(() => upsertAdvisory(db, doc, { source: "cvelist", source_id: sourceId }), retry);
           if (outcome === "unchanged") result.unchanged += 1;
           else result.upserted += 1;

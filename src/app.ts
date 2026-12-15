@@ -11,6 +11,7 @@ import discovery from "./routes/discovery";
 import events from "./routes/events";
 import health from "./routes/health";
 import internalImport from "./routes/internal-import";
+import internalImportProduct from "./routes/internal-import-product";
 import keys from "./routes/keys";
 import products from "./routes/products";
 import site from "./routes/site";
@@ -36,6 +37,7 @@ app.route("/v1/events", events);
 app.route("/v1/check", check);
 app.route("/v1/status", status);
 // Bearer-gated write path of the OSV backfill (TCS-32). Not for browsers: CORS stays GET/HEAD/OPTIONS.
+app.route("/v1/internal/import-product", internalImportProduct);
 app.route("/v1/internal/import", internalImport);
 // Bearer-gated hand replay of one X post (TCS-106). Not for browsers either.
 app.route("/v1/internal/social/replay", socialReplay);

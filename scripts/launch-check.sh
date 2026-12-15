@@ -22,6 +22,13 @@
 #                backfill imported <imported>)` (plus `; <k> newer than the count` when k > 0), and
 #                `cov-count: <eco> missing sample: <id> (<cause>), ...` when the count names missing ids.
 #
+# With PRODUCT_CHECK=1 (set after the product backfill, docs/INFRASTRUCTURE.md) it runs three more (TCS-129):
+#   cov-product  GET /v1/status `products`: every enabled catalog product has at least one product
+#                advisory. It FAILs and names up to 20 uncovered catalog ids.
+#   stack-smoke  POST /v1/check product nginx 1.20.0 lists CVE-2021-23017
+#   vendor-age   every enabled vendor source in /v1/status (cvelist, nvd-cpe, vendor-*) has a
+#                last_ok_at under VENDOR_MAX_AGE_HOURS old (a source with no first run prints a WARN)
+#
 # With KEYS_CHECK=1 (a one-time operator run after the mail setup, docs/OPERATING.md) it runs one more:
 #   keys-signup  POST /v1/keys for KEYS_CHECK_EMAIL answers 202 with status "sent" (it sends one real mail),
 #                and its Tocsin-Mail-Dkim header (TCS-94) says the mail was DKIM signed. `signed` passes
@@ -32,7 +39,8 @@
 #
 # It prints `ok <check>` or `FAIL <check>: <reason>` per check (plus `WARN <check>: ...`
 # lines that do not fail a check), then
-# `launch-check: <n> of <total> passed` (total 5, plus 3 with COVERAGE_CHECK=1, plus 1 with KEYS_CHECK=1).
+# `launch-check: <n> of <total> passed` (total 5, plus 3 with COVERAGE_CHECK=1,
+# plus 3 with PRODUCT_CHECK=1, plus 1 with KEYS_CHECK=1).
 # Exit 0 only when all of them pass, else exit 1.
 # Without KEYS_CHECK it only reads: GET requests, POST /v1/check, and a dry run of the CLI with a throwaway HOME.
 #
@@ -47,6 +55,8 @@
 #   COV_COUNT_MAX_AGE_HOURS  max age of the live count (live_counted_at)  default 36
 #   COV_DJANGO_MIN cov-django minimum count      default 10
 #   OSV_BASE       the OSV export bucket         default https://osv-vulnerabilities.storage.googleapis.com
+#   PRODUCT_CHECK  1 runs the product checks     default unset (off)
+#   VENDOR_MAX_AGE_HOURS  vendor-age limit       default 48
 #   KEYS_CHECK     1 runs keys-signup            default unset (off)
 #   KEYS_CHECK_EMAIL  the inbox keys-signup mails  no default; required when KEYS_CHECK=1
 #
@@ -67,10 +77,13 @@ COV_COUNT_MAX_AGE_HOURS="${COV_COUNT_MAX_AGE_HOURS:-36}"
 COV_DJANGO_MIN="${COV_DJANGO_MIN:-10}"
 OSV_BASE="${OSV_BASE:-https://osv-vulnerabilities.storage.googleapis.com}"
 OSV_BASE="${OSV_BASE%/}"
+PRODUCT_CHECK="${PRODUCT_CHECK:-}"
+VENDOR_MAX_AGE_HOURS="${VENDOR_MAX_AGE_HOURS:-48}"
 KEYS_CHECK="${KEYS_CHECK:-}"
 KEYS_CHECK_EMAIL="${KEYS_CHECK_EMAIL:-}"
 TOTAL=5
 if [[ "$COVERAGE_CHECK" == "1" ]]; then TOTAL=$((TOTAL + 3)); fi
+if [[ "$PRODUCT_CHECK" == "1" ]]; then TOTAL=$((TOTAL + 3)); fi
 if [[ "$KEYS_CHECK" == "1" ]]; then TOTAL=$((TOTAL + 1)); fi
 
 for tool in curl jq; do
@@ -79,7 +92,7 @@ for tool in curl jq; do
     exit 1
   fi
 done
-for knob in MAX_AGE_HOURS COV_MIN_PCT COV_SMALL_IDS COV_COUNT_MAX_AGE_HOURS COV_DJANGO_MIN; do
+for knob in MAX_AGE_HOURS COV_MIN_PCT COV_SMALL_IDS COV_COUNT_MAX_AGE_HOURS COV_DJANGO_MIN VENDOR_MAX_AGE_HOURS; do
   if ! [[ "${!knob}" =~ ^[0-9]+$ ]]; then
     echo "FAIL preflight: $knob must be a whole number, got '${!knob}'"
     exit 1
@@ -304,6 +317,65 @@ fi
 
 # keys-signup: the mail setup works end to end. 202 means the provider took the
 # mail; 503 means mail is not configured (no secret) or the daily cap is hit.
+if [[ "$PRODUCT_CHECK" == "1" ]]; then
+  # cov-product: every enabled catalog product has at least one product advisory.
+  if ! get "/v1/status"; then
+    fail cov-product "$REASON"
+    vendor_status=""
+  else
+    vendor_status="$(cat "$BODY_FILE")"
+    if ! jq -e '.products | type == "object"' "$BODY_FILE" >/dev/null 2>&1; then
+      fail cov-product "/v1/status has no products block: the worker is older than TCS-129"
+    else
+      read -r enabled covered < <(jq -r '"\(.products.enabled) \(.products.covered)"' "$BODY_FILE")
+      if [[ "$enabled" -gt 0 && "$covered" -eq "$enabled" ]]; then
+        ok cov-product
+      else
+        fail cov-product "$covered of $enabled enabled products have coverage; uncovered: $(jq -r '.products.uncovered_sample | join(", ")' "$BODY_FILE")"
+      fi
+    fi
+  fi
+
+  # stack-smoke: a pinned old nginx returns a known advisory.
+  if ! post_check /v1/check '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.20.0"}]}'; then
+    fail stack-smoke "$REASON"
+  elif jq -e '[.affected[]?.cve_ids[]?] | index("CVE-2021-23017")' "$BODY_FILE" >/dev/null 2>&1; then
+    ok stack-smoke
+  else
+    fail stack-smoke "product nginx 1.20.0: no affected item for CVE-2021-23017"
+  fi
+
+  # vendor-age: the vendor sources (cvelist, nvd-cpe, vendor-*) ran in the last VENDOR_MAX_AGE_HOURS.
+  if [[ -z "$vendor_status" ]]; then
+    fail vendor-age "cannot read /v1/status"
+  else
+    verdict="$(jq -c --argjson now "$(date -u +%s)" --argjson max "$((VENDOR_MAX_AGE_HOURS * 3600))" '
+      [(.sources // [])[] | select(.id == "cvelist" or .id == "nvd-cpe" or (.id | startswith("vendor-")))] as $s
+      | ($s | map(
+          if .last_ok_at == null then {warn: "\(.id) has not succeeded yet (no first cron run)"}
+          else (.last_ok_at | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) as $t
+            | if $t == null then {fail: "\(.id) (unreadable last_ok_at \(.last_ok_at))"}
+              elif ($now - $t) > $max then {fail: "\(.id) (last ok \(.last_ok_at))"}
+              else {} end
+          end)) as $v
+      | {n: ($s | length), fail: [$v[] | .fail // empty], warn: [$v[] | .warn // empty]}
+    ' <<<"$vendor_status" 2>&1)"
+    if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$verdict"; then
+      fail vendor-age "cannot read /v1/status sources: $verdict"
+    else
+      jq -r '.warn[] | "WARN vendor-age: \(.)"' <<<"$verdict"
+      failed="$(jq -r '.fail | join(", ")' <<<"$verdict")"
+      if [[ "$(jq -r '.n' <<<"$verdict")" == "0" ]]; then
+        fail vendor-age "no vendor source listed in /v1/status"
+      elif [[ -z "$failed" ]]; then
+        ok vendor-age
+      else
+        fail vendor-age "older than ${VENDOR_MAX_AGE_HOURS} h: $failed"
+      fi
+    fi
+  fi
+fi
+
 if [[ "$KEYS_CHECK" == "1" ]]; then
   body="$(jq -cn --arg e "$KEYS_CHECK_EMAIL" '{email: $e}')"
   if ! code="$(curl -sS --max-time 20 -o "$BODY_FILE" -D "$WORK/keys.headers" -w '%{http_code}' -H 'Content-Type: application/json' --data "$body" "$BASE_URL/v1/keys" 2>"$WORK/curl.err")"; then

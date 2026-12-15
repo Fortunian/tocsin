@@ -67,6 +67,9 @@ function union<T>(a: T[], b: T[], key: (x: T) => string): T[] {
   return out;
 }
 
+const NVD_CPE = "nvd-cpe";
+const rangeKey = (r: { introduced?: string; fixed?: string; last_affected?: string }) => `${r.introduced ?? ""}\u0000${r.fixed ?? ""}\u0000${r.last_affected ?? ""}`;
+
 const sourceKey = (s: AdvisorySource) => `${s.source}\u0000${s.source_id}`;
 
 // The doc's sources with `entry` appended, unless that (source, source_id) is
@@ -87,9 +90,23 @@ function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey): Advis
   const { id: _id, ...storedBase } = stored;
   const base: AdvisoryInput = fromCreator ? incoming : storedBase;
   const vendorIncoming = !fromCreator && key.source.startsWith("vendor-") && !(creator?.source ?? "").startsWith("vendor-");
-  const ranges = vendorIncoming ? incoming : base;
+  let ranges: Pick<AdvisoryInput, "affected" | "fixed_versions" | "action"> = vendorIncoming ? incoming : base;
+  // TCS-129: nvd-cpe adds its CPE ranges to a non-vendor creator's ranges. A
+  // creator with no range ("check the advisory") takes the NVD action too, and a
+  // later creator update with no range keeps the stored NVD ranges.
+  const vendorCreator = (creator?.source ?? "").startsWith("vendor-");
+  if (!fromCreator && key.source === NVD_CPE && !vendorCreator) {
+    ranges = {
+      affected: union(stored.affected, incoming.affected, rangeKey),
+      fixed_versions: union(stored.fixed_versions, incoming.fixed_versions, (f) => f).sort(),
+      action: stored.affected.length === 0 ? incoming.action : stored.action,
+    };
+  } else if (fromCreator && !vendorCreator && creator?.source !== NVD_CPE && incoming.affected.length === 0 && stored.affected.length > 0 && stored.sources.some((s) => s.source === NVD_CPE)) {
+    ranges = stored;
+  }
   return {
     ...base,
+    action: ranges.action,
     affected: ranges.affected,
     fixed_versions: ranges.fixed_versions,
     id: stored.id,

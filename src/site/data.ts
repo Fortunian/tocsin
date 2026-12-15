@@ -28,6 +28,12 @@ export const STATUS_SOURCES_SQL =
 // live_stored, live_skipped and live_counted_at: the daily OSV coverage count (TCS-111).
 export const STATUS_BACKFILL_SQL =
   "SELECT ecosystem, coverage_since, done_at, imported, unchanged, skipped, live_stored, live_skipped, live_counted_at, live_missing, live_missing_sample FROM backfill";
+// Product coverage (TCS-129): product_catalog has under 200 rows; each EXISTS
+// is one seek on idx_advisories_component_ecosystem (component, ecosystem).
+export const STATUS_PRODUCTS_SQL = `SELECT c.id, EXISTS (SELECT 1 FROM advisories a WHERE a.component = c.id AND a.ecosystem = 'product') AS covered
+  FROM product_catalog c WHERE c.enabled = 1 ORDER BY c.id`;
+// The most uncovered ids /v1/status names. A display bound, not a business limit.
+export const PRODUCT_UNCOVERED_SAMPLE = 20;
 export const STATUS_CURSOR_SQL = "SELECT MAX(cursor) AS cursor FROM advisories";
 
 // The landing page data, cached as one KV value under LATEST_KEY (TCS-35).
@@ -156,7 +162,7 @@ function missingSample(raw: string | null): { id: string; cause: string }[] | nu
 // Home and the badge call it without the options and make neither read.
 export async function loadStatus(db: D1Database, opts: { ledger?: boolean; coverage?: boolean } = {}): Promise<StatusData> {
   const ledgers = opts.ledger ? Object.entries(LEDGER_TABLES) : [];
-  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL), nodeHoldStatement(db, new Date())] : [];
+  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL), nodeHoldStatement(db, new Date()), db.prepare(STATUS_PRODUCTS_SQL)] : [];
   const [sources, cursor, ...rest] = await db.batch([
     db.prepare(STATUS_SOURCES_SQL),
     db.prepare(STATUS_CURSOR_SQL),
@@ -172,7 +178,10 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
   });
   const data: StatusData = { sources: list, cursor: max === null ? 0 : max };
   if (opts.coverage) {
-    const [backfillRes, cfgRes, holdRes] = rest.slice(ledgers.length);
+    const [backfillRes, cfgRes, holdRes, productsRes] = rest.slice(ledgers.length);
+    const products = productsRes.results as unknown as { id: string; covered: number }[];
+    const uncovered = products.filter((p) => p.covered !== 1).map((p) => p.id);
+    data.products = { enabled: products.length, covered: products.length - uncovered.length, uncovered_sample: uncovered.slice(0, PRODUCT_UNCOVERED_SAMPLE) };
     const backfill = backfillRes.results as unknown as { ecosystem: string; coverage_since: string | null; done_at: string | null; imported: number; unchanged: number; skipped: number; live_stored: number | null; live_skipped: number | null; live_counted_at: string | null; live_missing: number | null; live_missing_sample: string | null }[];
     const cfgRow = cfgRes.results[0] as { config_json: string } | undefined;
     let osvEcosystems: string[];

@@ -35,6 +35,10 @@ export interface StatusData {
   cursor: number;
   // Only from loadStatus({ coverage: true }).
   coverage?: CoverageRow[];
+  // Only from loadStatus({ coverage: true }) (TCS-129): enabled catalog
+  // products, how many have at least one product advisory, and up to
+  // PRODUCT_UNCOVERED_SAMPLE ids that have none.
+  products?: { enabled: number; covered: number; uncovered_sample: string[] };
 }
 
 // Plain text under the source row; the counts link to nothing yet.

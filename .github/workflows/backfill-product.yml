@@ -1,0 +1,43 @@
+name: backfill-product
+
+# The one-time product history backfill (TCS-129). It downloads the CVE List v5
+# midnight bulk zip and posts the records to POST /v1/internal/import-product
+# on Tocsin, in batches. Only CVEs that name a product_catalog row are stored.
+# A rerun resumes after the last recorded batch. Old advisories send no alert:
+# the 30-day rule (settings webhooks.max_event_age_days) marks them skipped.
+# Needs the repo secret TOCSIN_IMPORT_TOKEN (the same value as the worker secret IMPORT_TOKEN).
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: Date of the cvelistV5 midnight release (YYYY-MM-DD); empty = yesterday
+        required: false
+        default: ""
+      batch:
+        description: Records per request (the server's settings row import.max_batch caps it)
+        required: false
+        default: "100"
+
+concurrency:
+  group: backfill-product
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Import products
+        env:
+          TOCSIN_URL: ${{ vars.TOCSIN_URL || 'https://tocsin.sh' }}
+          IMPORT_TOKEN: ${{ secrets.TOCSIN_IMPORT_TOKEN }}
+          DATE: ${{ inputs.date }}
+          BATCH: ${{ inputs.batch }}
+        run: node scripts/backfill/cvelist-import.mjs --date "$DATE" --batch "$BATCH"

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { renderDocs } from "../../site/docs";
 import { renderBadge } from "../../site/freshness";
+import { INFRA_PATH, renderInfrastructure } from "../../site/infrastructure";
 import { renderLanding } from "../../site/landing";
 import { POST_ETAG, POST_PATH, renderPost } from "../../site/post";
 import { renderStatus } from "../../site/status";
@@ -17,6 +18,7 @@ site.get("/", async (c) => {
   return c.html(renderLanding(home.rows, home.freshness), 200, { "Cache-Control": "public, max-age=60" });
 });
 site.get("/docs", (c) => c.html(renderDocs(), 200, { "Cache-Control": "public, max-age=60" }));
+site.get(INFRA_PATH, (c) => c.html(renderInfrastructure(), 200, { "Cache-Control": "public, max-age=60" }));
 // The launch post (TCS-14). The ETag is the hash of the generated post, so it
 // changes only when docs/LAUNCH_POST.md does. /blog has one post for now.
 site.get(POST_PATH, (c) => {

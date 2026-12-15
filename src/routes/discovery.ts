@@ -76,6 +76,8 @@ curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"prod
 
 Find a product name by prefix (public): curl "${BASE}/v1/products?q=ng"
 
+Tocsin for infrastructure (the product catalog, its sources and stack watch lists): ${BASE}/docs/infrastructure
+
 An OS package list (Alpine or Debian): the release plus the list text, from apk list --installed
 (Alpine) or dpkg-query -W -f='\${source:Package} \${Version}\\n' (Debian, source package names):
 

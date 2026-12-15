@@ -12,6 +12,7 @@ import { kev } from "./kev";
 import { nodeEol } from "./node-eol";
 import { nodeRuntime } from "./node-runtime";
 import { nvd } from "./nvd";
+import { nvdCpe } from "./nvd-cpe";
 import { osv } from "./osv";
 import { phpRuntime } from "./php-runtime";
 import { pythonRuntime } from "./python-runtime";
@@ -23,6 +24,7 @@ import { vendorPaloalto } from "./vendor-paloalto";
 export const defaultRegistry: Record<string, Ingester> = {
   osv,
   nvd,
+  "nvd-cpe": nvdCpe,
   kev,
   epss,
   "node-runtime": nodeRuntime,

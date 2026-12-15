@@ -1,6 +1,7 @@
 import { type Freshness, renderFreshness } from "./freshness";
 import { installLinks } from "./install";
 import { command, escapeHtml, page } from "./layout";
+import { INFRA_PATH } from "./infrastructure";
 import { POST_PATH } from "./post";
 
 // One row of the Latest table, as src/site/data.ts builds and caches it.
@@ -44,6 +45,7 @@ ${body}
 
 // The landing copy is the client's final text (TCS-10). Do not reword it.
 // TCS-38 (the client's ticket) added the new ecosystems to the hook sentence.
+// TCS-129 added the infrastructure section before Latest; the client text above it is unchanged.
 export function renderLanding(rows: LatestRow[] | null, freshness: Freshness | null = null, nowMs = Date.now()): string {
   const body = `<h1>tocsin</h1>
 <p class="tag">Security advisories, built for agents.</p>
@@ -58,6 +60,10 @@ ${command('curl "https://tocsin.sh/v1/events?since=0&min_severity=high"')}
 ${command('curl "https://tocsin.sh/v1/check?node=24.22.0&php=8.4.26"')}
 ${command("npx tocsin check")}
 <p>MCP: <a href="https://mcp.tocsin.sh/mcp">https://mcp.tocsin.sh/mcp</a></p>
+<h2>Tocsin for infrastructure</h2>
+<p>Servers too: send a product and a version (nginx, PostgreSQL, Redis, OpenSSL, Kubernetes, GitLab and about 170 more) and get the advisories that affect it, from the CVE List, NVD and vendor feeds.</p>
+${command(`curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.20.0"}]}' https://tocsin.sh/v1/check`)}
+<p><a href="${INFRA_PATH}">Tocsin for infrastructure: the product list, the sources and stack watch lists</a></p>
 <h2>Latest</h2>
 ${renderFreshness(freshness, nowMs)}
 ${latestTable(rows)}

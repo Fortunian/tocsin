@@ -51,8 +51,8 @@ describe("/v1/status coverage live counts", () => {
       },
     });
     await loadStatus(db, { ledger: true, coverage: true });
-    // sources + cursor + one per ledger table + backfill + osv config + node hold.
-    const base = 2 + Object.keys(LEDGER_TABLES).length + 3;
+    // sources + cursor + one per ledger table + backfill + osv config + node hold + products (TCS-129).
+    const base = 2 + Object.keys(LEDGER_TABLES).length + 4;
     expect(batches).toEqual([base]);
     expect(prepares).toBe(base);
   });
