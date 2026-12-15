@@ -37,9 +37,9 @@ describe("site query plans on 2,000 advisories", () => {
     expect(p).not.toMatch(/SCAN advisories(?! USING)/);
   });
 
-  it("the sources read is a 16-row table (14 ingesters incl. cvelist TCS-124 and the 3 vendor-* TCS-128 plus the disabled mail row, TCS-94, and the disabled social-x row, TCS-106) and needs no index", async () => {
+  it("the sources read is a 17-row table (15 ingesters incl. nvd-cpe TCS-129, incl. cvelist TCS-124 and the 3 vendor-* TCS-128 plus the disabled mail row, TCS-94, and the disabled social-x row, TCS-106) and needs no index", async () => {
     const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM sources").first<{ n: number }>();
-    expect(n?.n).toBe(16);
+    expect(n?.n).toBe(17);
     expect(STATUS_SOURCES_SQL).toContain("WHERE enabled = 1");
   });
 });

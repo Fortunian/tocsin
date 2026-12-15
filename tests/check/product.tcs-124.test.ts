@@ -4,13 +4,13 @@ import { describe, expect, it } from "vitest";
 // TCS-124: the product catalog seeded by migrations/0039_product_catalog.sql.
 
 describe("product catalog (migration 0039)", () => {
-  it("seeds 20 enabled products, each with the dotted comparator and its own id alias", async () => {
+  it("seeds 168 enabled products (20 from 0039, 148 from 0044 TCS-129), each with the dotted comparator and its own id alias", async () => {
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.comparator, c.enabled, a.product_id AS self
        FROM product_catalog c LEFT JOIN product_aliases a ON a.alias = c.id
        WHERE c.family IS NOT 'appliance'`,
     ).all<{ id: string; comparator: string; enabled: number; self: string | null }>();
-    expect(results).toHaveLength(20);
+    expect(results).toHaveLength(168);
     for (const r of results) {
       expect(r.comparator).toBe("dotted");
       expect(r.enabled).toBe(1);
