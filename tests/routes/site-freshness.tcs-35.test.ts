@@ -8,7 +8,7 @@ import { get } from "./seed.tcs-3";
 // TCS-35: the freshness line under Latest and the status badge, through the
 // production entry (src/index.ts -> app).
 const ip = "198.51.100.35";
-const SOURCES = ["bun-runtime", "cvelist", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"];
+const SOURCES = ["bun-runtime", "cvelist", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime", "vendor-cisco", "vendor-fortinet", "vendor-paloalto"];
 
 function isoAgo(ms: number): string {
   return new Date(Date.now() - ms).toISOString();
@@ -42,22 +42,22 @@ afterEach(async () => {
 });
 
 describe("freshness line on GET /", () => {
-  it("reads 11 of 11 sources ok with a server-rendered relative time", async () => {
+  it("reads 14 of 14 sources ok with a server-rendered relative time", async () => {
     const at = await allOk(5 * 60_000 + 2_000);
     const line = await freshLine();
-    expect(line).toContain("11 of 11 sources ok");
+    expect(line).toContain("14 of 14 sources ok");
     expect(line).toContain(`<time datetime="${at}" title="${at}">5 minutes ago</time>`);
     expect(line).toMatch(/^<p class="fresh">Updated <time/);
     expect(line).not.toContain('href="/status"');
     expect(line).not.toContain("style=");
   });
 
-  it("reads 10 of 11 with one failed source, turns amber and links to /status", async () => {
+  it("reads 13 of 14 with one failed source, turns amber and links to /status", async () => {
     await allOk(60_000);
     await failOne("osv");
     const line = await freshLine();
-    expect(line).toContain("10 of 11 sources ok");
-    expect(line).toMatch(/<a href="\/status"[^>]*>10 of 11 sources ok<\/a>/);
+    expect(line).toContain("13 of 14 sources ok");
+    expect(line).toMatch(/<a href="\/status"[^>]*>13 of 14 sources ok<\/a>/);
     expect(line).toMatch(/^<p class="fresh" style="color:#f5a524">/);
   });
 
@@ -65,7 +65,7 @@ describe("freshness line on GET /", () => {
     await allOk(60_000);
     await env.DB.prepare("UPDATE sources SET last_ok_at = NULL WHERE id = 'kev'").run();
     await env.CURSORS.delete(LATEST_KEY);
-    expect(await freshLine()).toContain("10 of 11 sources ok");
+    expect(await freshLine()).toContain("13 of 14 sources ok");
   });
 
   it("sits under the Latest heading, before the table, and adds no script", async () => {
@@ -82,11 +82,11 @@ describe("freshness line on GET /", () => {
 
   it("serves the line from the KV cache until the key goes", async () => {
     await allOk(60_000);
-    expect(await freshLine()).toContain("11 of 11 sources ok");
+    expect(await freshLine()).toContain("14 of 14 sources ok");
     await env.DB.prepare("UPDATE sources SET last_error = 'fixture: late' WHERE id = 'nvd'").run();
-    expect(await freshLine()).toContain("11 of 11 sources ok");
+    expect(await freshLine()).toContain("14 of 14 sources ok");
     await env.CURSORS.delete(LATEST_KEY);
-    expect(await freshLine()).toContain("10 of 11 sources ok");
+    expect(await freshLine()).toContain("13 of 14 sources ok");
   });
 });
 
@@ -114,8 +114,8 @@ describe("one KV put for the Latest rows and the freshness line", () => {
     expect(c.puts[0].key).toBe(LATEST_KEY);
     const cached = JSON.parse(c.puts[0].value) as { rows: unknown; freshness: { ok: number; total: number; updated: string } };
     expect(Array.isArray(cached.rows)).toBe(true);
-    expect(cached.freshness.ok).toBe(11);
-    expect(cached.freshness.total).toBe(11);
+    expect(cached.freshness.ok).toBe(14);
+    expect(cached.freshness.total).toBe(14);
     expect(home.freshness).toEqual(cached.freshness);
 
     const again = await loadHome(c.env);
@@ -179,7 +179,7 @@ async function breakStatus(fn: () => Promise<void>): Promise<void> {
 }
 
 describe("GET /badge/status.svg", () => {
-  it("returns an SVG badge with 11/11 sources ok and max-age=300", async () => {
+  it("returns an SVG badge with 14/14 sources ok and max-age=300", async () => {
     await allOk(60_000);
     const res = await get("/badge/status.svg", ip);
     expect(res.status).toBe(200);
@@ -187,9 +187,9 @@ describe("GET /badge/status.svg", () => {
     expect(res.headers.get("cache-control")).toBe("public, max-age=300");
     const svg = await res.text();
     expect(svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
-    expect(svg).toContain("<title>tocsin · 11/11 sources ok</title>");
+    expect(svg).toContain("<title>tocsin · 14/14 sources ok</title>");
     expect(svg).toContain(">tocsin</text>");
-    expect(svg).toContain(">11/11 sources ok</text>");
+    expect(svg).toContain(">14/14 sources ok</text>");
     expect(svg).not.toContain("degraded");
     expect(svg).not.toMatch(/<script/i);
   });
@@ -199,8 +199,8 @@ describe("GET /badge/status.svg", () => {
     await failOne("php-runtime");
     const svg = await (await get("/badge/status.svg", ip)).text();
     expect(svg).toContain(">degraded</text>");
-    expect(svg).toContain("<title>tocsin · degraded (10/11 sources ok)</title>");
-    expect(svg).not.toContain(">11/11 sources ok</text>");
+    expect(svg).toContain("<title>tocsin · degraded (13/14 sources ok)</title>");
+    expect(svg).not.toContain(">14/14 sources ok</text>");
   });
 
   it("draws degraded with max-age=60 when the status read throws", async () => {
