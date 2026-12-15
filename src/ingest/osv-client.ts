@@ -64,7 +64,7 @@ export async function listModifiedSince(
     while (!done) {
       const chunk = await reader.read();
       if (chunk.done) {
-        if (buffer !== "") takeLine(buffer);
+        if (buffer !== "") await takeLine(buffer);
         break;
       }
       buffer += chunk.value;
@@ -94,12 +94,15 @@ export async function getVuln(fetchFn: typeof fetch, apiBase: string, id: string
 // Reads the whole <base>/<ecosystem>/modified_id.csv (TCS-111) with the line
 // rules of listModifiedSince and counts its ids: `total` lines, and `skipped`
 // ids that start with one of skipPrefixes. It keeps two counters, never the
-// ids, so it needs no row cap (npm lists more than 200,000 ids).
+// ids, so it needs no row cap (npm lists more than 200,000 ids). `onId`, when
+// given, is called and awaited for each id in CSV order (newest first) with
+// its skip flag; the caller decides what it keeps.
 export async function countCsvIds(
   fetchFn: typeof fetch,
   base: string,
   ecosystem: string,
   skipPrefixes: string[],
+  onId?: (id: string, skipped: boolean) => void | Promise<void>,
 ): Promise<{ total: number; skipped: number }> {
   const url = `${base}/${encodeURIComponent(ecosystem)}/modified_id.csv`;
   const res = await fetchFn(url);
@@ -110,27 +113,29 @@ export async function countCsvIds(
   let total = 0;
   let skipped = 0;
   let buffer = "";
-  const takeLine = (raw: string): void => {
+  const takeLine = async (raw: string): Promise<void> => {
     const line = raw.replace(/\r$/, "");
     if (line === "") return;
     const comma = line.indexOf(",");
     if (comma <= 0 || comma === line.length - 1) throw new OsvFormatError(`OSV malformed line in ${url}: ${line.slice(0, 120)}`);
     const id = line.slice(comma + 1);
     total += 1;
-    if (skipPrefixes.some((p) => id.startsWith(p))) skipped += 1;
+    const skip = skipPrefixes.some((p) => id.startsWith(p));
+    if (skip) skipped += 1;
+    if (onId) await onId(id, skip);
   };
 
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) {
-        if (buffer !== "") takeLine(buffer);
+        if (buffer !== "") await takeLine(buffer);
         break;
       }
       buffer += chunk.value;
       let nl: number;
       while ((nl = buffer.indexOf("\n")) !== -1) {
-        takeLine(buffer.slice(0, nl));
+        await takeLine(buffer.slice(0, nl));
         buffer = buffer.slice(nl + 1);
       }
     }

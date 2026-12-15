@@ -63,9 +63,10 @@ afterEach(async () => {
 async function seed(row: { imported: number; skipped: number; live_stored: number | null; live_skipped: number | null }): Promise<void> {
   await w.db
     .prepare(
-      "INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since, live_stored, live_skipped, live_counted_at) VALUES ('npm', '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z', ?, ?, '2026-12-12T04:41:00Z')",
+      "INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since, live_stored, live_skipped, live_counted_at) VALUES ('npm', '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z', ?, ?, ?)",
     )
-    .bind(row.imported, row.skipped, row.live_stored, row.live_skipped)
+    // TCS-130: cov-count FAILs a live count older than 36 hours, so the count is 1 hour old.
+    .bind(row.imported, row.skipped, row.live_stored, row.live_skipped, new Date(Date.now() - 3_600_000).toISOString())
     .run();
 }
 

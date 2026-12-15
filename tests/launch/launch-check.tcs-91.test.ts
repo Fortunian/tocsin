@@ -32,6 +32,8 @@ let osvBase = "";
 const files = new Map<string, Uint8Array | string>();
 beforeAll(async () => {
   files.set("/Pub/all.zip", await buildZip(PUB.map((x) => jsonEntry(x))));
+  // TCS-130: the daily count reads a not-stored id from the OSV API (api_base) to learn if it is withdrawn.
+  for (const r of PUB) files.set(`/v1/vulns/${encodeURIComponent(String(r.id))}`, JSON.stringify(r));
   osv = createServer((req, res) => {
     const body = files.get(req.url ?? "");
     if (body === undefined) {
@@ -59,7 +61,7 @@ afterEach(async () => {
 });
 
 async function ecosystems(list: string[]): Promise<void> {
-  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: list, csv_base: osvBase })).run();
+  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: list, csv_base: osvBase, api_base: osvBase })).run();
 }
 
 // A backfill row as POST /v1/internal/import writes it at the end of a run,
@@ -68,9 +70,10 @@ async function ecosystems(list: string[]): Promise<void> {
 async function seedBackfill(eco: string, imported: number, skipped: number): Promise<void> {
   await w.db
     .prepare(
-      "INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since, live_stored, live_skipped, live_counted_at) VALUES (?, '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z', ?, ?, '2026-12-12T04:41:00.000Z')",
+      "INSERT INTO backfill (ecosystem, started_at, done_at, imported, unchanged, skipped, last_id, coverage_since, live_stored, live_skipped, live_counted_at) VALUES (?, '2026-10-23T00:00:00Z', '2026-10-23T01:00:00Z', ?, 0, ?, 'GHSA-zzzz', '2022-01-01T00:00:00Z', ?, ?, ?)",
     )
-    .bind(eco, imported, skipped, imported, skipped)
+    // TCS-130: cov-count FAILs a live count older than 36 hours, so the count is 1 hour old.
+    .bind(eco, imported, skipped, imported, skipped, new Date(Date.now() - 3_600_000).toISOString())
     .run();
 }
 // The live stored count after a change of the seeded figure (TCS-111).

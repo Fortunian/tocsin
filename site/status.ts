@@ -25,6 +25,9 @@ export interface CoverageRow {
   live_stored: number | null;
   live_skipped: number | null;
   live_counted_at: string | null;
+  // The ids of OSV's list that are neither stored nor skipped, and the first of them with a cause (TCS-130).
+  live_missing: number | null;
+  live_missing_sample: { id: string; cause: string }[] | null;
 }
 
 export interface StatusData {
