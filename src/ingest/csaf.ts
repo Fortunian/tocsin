@@ -25,6 +25,9 @@
 // than config_json.cursor in the ledger as pending, then fetch up to
 // max_docs_per_tick due documents (pending, then failed with next_check_at
 // due) and upsert their advisories, stopping at max_writes_per_tick.
+// An index that reads 0 entries throws (a failed run); a good read stores
+// sources.last_index_at and last_index_entries. result.summary states
+// index_entries, new_entries, documents_fetched and advisories_written (TCS-138).
 // A document that parses is ok (catalog rows written or unchanged) or empty
 // (no catalog product). A fetch error is failed and retries after
 // retry_after_s, up to max_attempts, then is terminal (next_check_at NULL).
@@ -85,6 +88,9 @@ export function ledgerStatements(table: string) {
 }
 
 export const SET_CURSOR_SQL = "UPDATE sources SET config_json = json_set(config_json, '$.cursor', ?) WHERE id = ?";
+// TCS-138: the time and entry count of the last index read that gave at least
+// 1 entry. PRIMARY KEY (id).
+export const SET_INDEX_READ_SQL = "UPDATE sources SET last_index_at = ?, last_index_entries = ? WHERE id = ?";
 
 const MAX_LINE = 200;
 const NUMERIC = /^\d+(?:\.\d+)*$/;
@@ -385,7 +391,12 @@ export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): P
 
   const res = await ctx.fetch(indexUrl);
   if (!res.ok) throw new Error(`${id} index HTTP ${res.status} for ${indexUrl}`);
-  const entries = vendor.readIndex(await res.text(), cfg, id).filter((e) => e.updated_at > cursor);
+  // TCS-138: an index that reads 0 entries (an HTML error page, an empty
+  // channel) is a failed run, never an ok run that found nothing new.
+  const read = vendor.readIndex(await res.text(), cfg, id);
+  if (read.length === 0) throw new Error(`${id} index read 0 entries from ${indexUrl}`);
+  await withD1Retry(() => db.prepare(SET_INDEX_READ_SQL).bind(nowIso, read.length, id).run(), retry);
+  const entries = read.filter((e) => e.updated_at > cursor);
   for (let i = 0; i < entries.length; i += ENQUEUE_BATCH) {
     const stmts = entries.slice(i, i + ENQUEUE_BATCH).map((e) => db.prepare(sql.enqueue).bind(e.doc_id, e.url, e.updated_at));
     await withD1Retry(() => db.batch(stmts), retry);
@@ -446,6 +457,7 @@ export async function runCsafIngester(vendor: CsafVendor, ctx: IngestContext): P
     }
     await mark(row, docs.length > 0 ? "ok" : "empty", row.attempts, null, null);
   }
-  console.log(JSON.stringify({ source: id, indexed: entries.length, due: due.length, fetched: result.fetched, upserted: result.upserted, unchanged: result.unchanged, cursor: newest }));
+  result.summary = `index_entries=${read.length} new_entries=${entries.length} documents_fetched=${result.fetched} advisories_written=${result.upserted}`;
+  console.log(JSON.stringify({ source: id, index_entries: read.length, new_entries: entries.length, indexed: entries.length, due: due.length, fetched: result.fetched, upserted: result.upserted, unchanged: result.unchanged, cursor: newest }));
   return result;
 }

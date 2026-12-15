@@ -8,6 +8,7 @@ The `vendor-paloalto` source reads the Palo Alto Networks CSAF advisories (TCS-1
 - Products: PAN-OS, GlobalProtect (`paloaltonetworks:pan-os`, `paloaltonetworks:globalprotect`). A document product with no enabled `product_catalog` alias is skipped, with no write.
 - Versions: comparator `panos`, numeric parts and an optional hotfix, `11.1.2-h3 < 11.1.2-h4 < 11.1.3`. Any other version string is `invalid_version`.
 - Merge: for the same CVE and product, the vendor affected and fixed versions take priority over the `cvelist` row.
+- Run report (TCS-138): the run summary is `index_entries`, `new_entries`, `documents_fetched` and `advisories_written`. An index that reads 0 entries (an HTML error page, an empty feed) is a failed run. A good read sets `sources.last_index_at` and `last_index_entries`.
 
 ## Knobs (`sources.config_json`)
 

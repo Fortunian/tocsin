@@ -34,6 +34,8 @@ interface AffectedItem {
 
 interface Coverage {
   ecosystem: string;
+  // The catalog id of a `product` entry (TCS-138: one entry per product). Absent on other entries and from older servers.
+  product?: string;
   since: string | null;
   complete: boolean;
   // A security release pre-announced and not out yet (TCS-113). Absent from older servers.
@@ -83,25 +85,35 @@ const byEcosystem = (a: string, b: string) => cmp(a.toLowerCase(), b.toLowerCase
 
 function isCoverage(c: unknown): c is Coverage {
   const o = c as Partial<Coverage> | null;
-  return typeof o?.ecosystem === "string" && typeof o.complete === "boolean" && (o.since === null || typeof o.since === "string");
+  return (
+    typeof o?.ecosystem === "string" &&
+    typeof o.complete === "boolean" &&
+    (o.since === null || typeof o.since === "string") &&
+    (o.product === undefined || typeof o.product === "string")
+  );
 }
 
-// One entry per ecosystem: partial if any part says partial; since is the earliest known.
+// "product f5:nginx" for a product entry, else the ecosystem.
+const coverageName = (c: Coverage) => (c.product === undefined ? c.ecosystem : `${c.ecosystem} ${c.product}`);
+
+// One entry per ecosystem, and per product in the `product` ecosystem (TCS-138):
+// partial if any part says partial; since is the earliest known.
 function mergeCoverage(parts: CheckResult[]): Coverage[] | undefined {
   const lists = parts.map((p) => p.coverage).filter((c): c is Coverage[] => Array.isArray(c));
   if (lists.length === 0) return undefined;
   const out = new Map<string, Coverage>();
   for (const c of lists.flat().filter(isCoverage)) {
-    const prev = out.get(c.ecosystem);
+    const key = JSON.stringify([c.ecosystem, c.product ?? null]);
+    const prev = out.get(key);
     if (!prev) {
-      out.set(c.ecosystem, { ...c });
+      out.set(key, { ...c });
       continue;
     }
     prev.complete = prev.complete && c.complete;
     if (!prev.pending_release && c.pending_release) prev.pending_release = c.pending_release;
     if (c.since !== null && (prev.since === null || c.since < prev.since)) prev.since = c.since;
   }
-  return [...out.values()].sort((a, b) => byEcosystem(a.ecosystem, b.ecosystem));
+  return [...out.values()].sort((a, b) => byEcosystem(a.ecosystem, b.ecosystem) || byEcosystem(a.product ?? "", b.product ?? ""));
 }
 
 function merge(parts: CheckResult[]): CheckResult {
@@ -124,12 +136,13 @@ function merge(parts: CheckResult[]): CheckResult {
   };
 }
 
-// "Coverage: node partial (since unknown), npm since 2016-01-05, PyPI partial (since 2026-10-15)".
+// "Coverage: node partial (since unknown), npm since 2016-01-05, product f5:nginx partial (since 2026-12-15)".
 function coverageLine(coverage: Coverage[]): string {
   const day = (s: string) => s.slice(0, 10);
   const parts = coverage.map((c) => {
-    if (c.complete) return c.since === null ? `${c.ecosystem} complete` : `${c.ecosystem} since ${day(c.since)}`;
-    return `${c.ecosystem} partial (since ${c.since === null ? "unknown" : day(c.since)})`;
+    const name = coverageName(c);
+    if (c.complete) return c.since === null ? `${name} complete` : `${name} since ${day(c.since)}`;
+    return `${name} partial (since ${c.since === null ? "unknown" : day(c.since)})`;
   });
   return `Coverage: ${parts.join(", ")}`;
 }

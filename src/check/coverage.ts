@@ -23,6 +23,8 @@ export interface PendingRelease {
 
 export interface Coverage {
   ecosystem: string;
+  // The catalog id; present only on `product` entries (TCS-138: one per product).
+  product?: string;
   since: string | null;
   complete: boolean;
   // Present only while a pending release exists.
@@ -43,6 +45,9 @@ export interface CoverageRows {
   sources: { id: string; coverage_since: string | null }[];
   // Absent: no source is held and none has a pending release.
   held?: SourceHold[];
+  // The history state of each checked catalog product (TCS-138). Absent or
+  // empty: no `product` entry.
+  products?: { product: string; complete: boolean; since: string | null }[];
 }
 
 export type CoverageOwner = { table: "backfill"; key: string } | { table: "sources"; key: string };
@@ -59,7 +64,9 @@ const RUNTIME_SOURCES: Record<string, string> = {
   python: "python-runtime",
   deno: "deno-runtime",
   bun: "bun-runtime",
-  // Vendor products (TCS-124) are read from the cvelist delta.
+  // Vendor products (TCS-124) are read from the cvelist delta. That row only
+  // says the delta runs; each product is complete only once its own history
+  // is imported (TCS-138, productCoverage).
   product: "cvelist",
 };
 
@@ -94,24 +101,42 @@ export function heldFrom(res: D1Result): SourceHold[] {
   return [{ source: "node-runtime", held, ...(p ? { pending_release: { post: lastSegment(p.url), url: p.url, published: p.published } } : {}) }];
 }
 
+const PRODUCT = "product";
+
+// The `product` entries (TCS-138): one per catalog product, sorted by id. A
+// product is complete only when its own history is imported AND the cvelist
+// delta runs. The namespace-wide backfill row `product` is never read here.
+// `since` is the product's own history start, else the delta start.
+export function productCoverage(
+  products: { product: string; complete: boolean; since: string | null }[],
+  cvelist: { coverage_since: string | null } | undefined,
+): Coverage[] {
+  const delta = cvelist?.coverage_since ?? null;
+  return [...products]
+    .sort((a, b) => byEcosystem(a.product, b.product))
+    .map((p) => ({ ecosystem: PRODUCT, product: p.product, since: p.since ?? delta, complete: p.complete && delta !== null }));
+}
+
 // One entry per distinct ecosystem, sorted. A backfill row is complete when
 // it has done_at; a source row when it has coverage_since and is not held.
 // No row: partial. A pending release is reported on its entry and does not
-// make it partial.
+// make it partial. The `product` ecosystem gives one entry per product of
+// `rows.products` (productCoverage), none when no product resolved.
 export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[] {
   const backfill = new Map(rows.backfill.map((r) => [r.ecosystem, r]));
   const sources = new Map(rows.sources.map((r) => [r.id, r]));
   const holds = new Map((rows.held ?? []).map((h) => [h.source, h]));
-  return [...new Set(ecosystems)].sort(byEcosystem).map((ecosystem) => {
+  return [...new Set(ecosystems)].sort(byEcosystem).flatMap((ecosystem): Coverage[] => {
+    if (ecosystem === PRODUCT) return productCoverage(rows.products ?? [], sources.get(RUNTIME_SOURCES.product));
     const owner = coverageOwner(ecosystem);
     if (owner.table === "backfill") {
       const r = backfill.get(owner.key);
-      return { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.done_at !== null };
+      return [{ ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.done_at !== null }];
     }
     const r = sources.get(owner.key);
     const hold = holds.get(owner.key);
     const c: Coverage = { ecosystem, since: r?.coverage_since ?? null, complete: r !== undefined && r.coverage_since !== null && !hold?.held };
     if (hold?.pending_release) c.pending_release = hold.pending_release;
-    return c;
+    return [c];
   });
 }

@@ -80,9 +80,16 @@ export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped:
   const feed_cursor = Number(cursorRes.results[0]?.c ?? 0);
   const coverage = coverageFor(
     checkedDeps.map((d) => d.ecosystem),
-    { backfill: backfillRes.results, sources: sourcesRes.results, held: holdRes ? heldFrom(holdRes) : [] } as unknown as CoverageRows,
+    {
+      backfill: backfillRes.results,
+      sources: sourcesRes.results,
+      held: holdRes ? heldFrom(holdRes) : [],
+      products: products.history,
+    } as unknown as CoverageRows,
   );
-  const partial = new Map(coverage.filter((c) => !c.complete).map((c) => [c.ecosystem, c]));
+  // A product dependency reads the entry of its own catalog product (TCS-138);
+  // its name is the catalog id after resolveProducts. The rest read by ecosystem.
+  const partial = new Map(coverage.filter((c) => !c.complete).map((c) => [gapKey(c.ecosystem, c.product), c]));
 
   const byKey = new Map<string, Advisory[]>();
   const seenIds = new Set<string>();
@@ -118,7 +125,7 @@ export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped:
     }
     // No finding and no other skip reason, in an ecosystem whose history is
     // not complete: not checked, so never reported as clean.
-    const gap = partial.get(dep.ecosystem);
+    const gap = partial.get(gapKey(dep.ecosystem, dep.ecosystem === PRODUCT_ECOSYSTEM ? dep.name : undefined));
     if (gap && !hit && skippedIds.size === 0) skipped.push({ dependency: dep, reason: "partial_coverage", since: gap.since });
   }
 
@@ -153,6 +160,10 @@ function addCandidate(byKey: Map<string, Advisory[]>, a: Advisory): void {
   const list = byKey.get(k);
   if (list) list.push(a);
   else byKey.set(k, [a]);
+}
+
+function gapKey(ecosystem: string, product: string | undefined): string {
+  return product === undefined ? ecosystem : `${ecosystem}\u0000${product}`;
 }
 
 function cmp(a: string, b: string): number {

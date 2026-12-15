@@ -8,6 +8,8 @@ The `vendor-cisco` source reads the Cisco PSIRT CSAF advisories (TCS-128). Inges
 - Products: IOS XE, ASA (`cisco:ios_xe`, `cisco:adaptive_security_appliance_software`). A document product with no enabled `product_catalog` alias is skipped, with no write.
 - Versions: comparator `iosxe`, numeric parts and an optional lowercase letter, `17.9.4 < 17.9.4a < 17.9.5`. Any other version string is `invalid_version`.
 - Merge: for the same CVE and product, the vendor affected and fixed versions take priority over the `cvelist` row.
+- Run report (TCS-138): the run summary is `index_entries`, `new_entries`, `documents_fetched` and `advisories_written`. An index that reads 0 entries (an HTML error page, an empty feed) is a failed run. A good read sets `sources.last_index_at` and `last_index_entries`.
+- Known failure: cisco.com answers HTTP 403 to Cloudflare Workers egress today, so each run is failed. The fix is the C1 child of TCS-138.
 
 ## Knobs (`sources.config_json`)
 

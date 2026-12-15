@@ -227,8 +227,11 @@ describe("pre-announcement (pre-announcement)", () => {
 
     // status shape: the loader behind GET /v1/status.
     const node = (await loadStatus(env.DB)).sources.find((s) => s.id === "node-runtime")!;
-    // TCS-32 added coverage_since to every status source.
-    expect(Object.keys(node).sort()).toEqual(["coverage_since", "id", "kind", "last_error", "last_ok_at", "last_run_at", "last_warning"]);
+    // TCS-32 added coverage_since to every status source. TCS-138 added
+    // last_index_at and last_index_entries (null for a non-vendor source).
+    expect(Object.keys(node).sort()).toEqual(["coverage_since", "id", "kind", "last_error", "last_index_at", "last_index_entries", "last_ok_at", "last_run_at", "last_warning"]);
+    expect(node.last_index_at).toBeNull();
+    expect(node.last_index_entries).toBeNull();
     expect(node.last_error).toBeNull();
   });
 });

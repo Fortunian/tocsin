@@ -77,6 +77,8 @@ The answer is `{ "checked": <int>, "affected": [...], "skipped": [...], "feed_cu
 
 `coverage` has one item per ecosystem of the checked dependencies: `{ "ecosystem": "PyPI", "since": "2016-01-05T00:00:00Z", "complete": true }`. `since` is the oldest `published_at` Tocsin holds for it (null when not known), and `complete` says whether its whole history is loaded. A dependency with no finding in an ecosystem with `complete: false` is in `skipped` as `{ "dependency": {...}, "reason": "partial_coverage", "since": ... }`, never counted as clean. A dependency with a finding stays in `affected`.
 
+The ecosystem `product` has one item per checked catalog product, not one for the ecosystem: `{ "ecosystem": "product", "product": "nginx", "since": null, "complete": false }`. `product` is the catalog id. An item is `complete: false` until the history of that product is imported, so a product with no finding is in `skipped` with the reason `partial_coverage` until then.
+
 A product (server software such as nginx, PostgreSQL or OpenSSL) is checked with the ecosystem `product`: `{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}`. The name is a catalog name or alias (`postgres` resolves to PostgreSQL). The data comes from CVE records (source `cvelist`). An unknown name is in `skipped` with the reason `unknown_product`. A version range the CVE record gives only as text is stored as "may affect you", never as clean.
 
 A Node.js version on a release line past its end of life (from the [nodejs/Release schedule](https://github.com/nodejs/Release)) is affected by one advisory for that line, severity `high`, `fixed_in` null: the line gets no security fixes, and the action names the lowest supported LTS line.
@@ -86,13 +88,17 @@ A Node.js version on a release line past its end of life (from the [nodejs/Relea
 `GET /v1/status` answers:
 
 ```
-{ "sources": [{ "id": "osv", "kind": "osv", "last_run_at": "...", "last_ok_at": "...", "last_error": null, "coverage_since": null }], "cursor": 1234,
+{ "sources": [{ "id": "osv", "kind": "osv", "last_run_at": "...", "last_ok_at": "...", "last_error": null, "coverage_since": null,
+               "last_index_at": null, "last_index_entries": null }], "cursor": 1234,
   "coverage": [{ "ecosystem": "npm", "since": "2016-01-05T00:00:00Z", "complete": true, "imported": 200000, "skipped": 223159,
                  "live_stored": 8100, "live_skipped": 225996, "live_counted_at": "2026-12-12T04:41:00.000Z" }],
+  "product_coverage": [{ "product": "nginx", "since": null, "complete": false }],
   "social": { "enabled": true, "posted_24h": 2, "last_error": null } }
 ```
 
 `cursor` is the newest feed cursor, or 0 when the feed is empty. `coverage_since` is the oldest `published_at` a source holds, null until its history is read in full. `coverage` has one item per enabled OSV ecosystem and per runtime; `imported` is the record count of the latest backfill run of an OSV ecosystem, and `skipped` the ids that run left out on purpose (withdrawn and MAL-); both are null for a runtime. `live_stored` is the count of distinct OSV ids Tocsin stores now for the ecosystem (backfill plus the ingest every 10 minutes), `live_skipped` the ids the ingest leaves out on purpose (the `MAL-` ids in OSV's current `<eco>/modified_id.csv`, plus the withdrawn ids the backfill left out), and `live_counted_at` the time of that count. A daily job (04:41Z) writes the three; they are null for a runtime and before the first count. The same data is on the page [/status](/status).
+
+`product_coverage` has one item per enabled catalog product, with the same rule as the `product` items of `/v1/check`: `complete` is true only when the history of that product is imported. `last_index_at` and `last_index_entries` are the time and the entry count of the last vendor CSAF index read (`vendor-cisco`, `vendor-fortinet`, `vendor-paloalto`) that gave at least 1 entry. A failed index read does not change them. They are null for every other source and before the first good read.
 
 `social` is the state of the posts to the Tocsin X account @tocsinagent: one post per critical runtime advisory, on first sight. `enabled` says whether posting is on, `posted_24h` counts the posts of the last 24 hours, and `last_error` is the error of the last run (`not_configured` when the X credentials are not set), or null.
 
