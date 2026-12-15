@@ -79,11 +79,18 @@ export function appendSource(sources: AdvisorySource[], entry: AdvisorySource): 
 // source only adds cve_ids, references and sources. exploited and epss are
 // kept from the stored doc unless the incoming doc sets them, and a stored
 // score (an NVD enrichment) is kept when the incoming doc has none.
+// A vendor-* source's affected and fixed_versions take priority over a
+// non-vendor creator (TCS-128); a vendor creator keeps its own against cvelist.
 function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey): Advisory {
   const creator = stored.sources[0];
   const fromCreator = creator !== undefined && creator.source === key.source && creator.source_id === key.source_id;
   const { id: _id, ...storedBase } = stored;
-  const base: AdvisoryInput = fromCreator ? incoming : storedBase;
+  const vendorOverCreator = !fromCreator && key.source.startsWith("vendor-") && creator !== undefined && !creator.source.startsWith("vendor-");
+  const base: AdvisoryInput = fromCreator
+    ? incoming
+    : vendorOverCreator
+      ? { ...storedBase, affected: incoming.affected, fixed_versions: incoming.fixed_versions }
+      : storedBase;
   return {
     ...base,
     id: stored.id,
