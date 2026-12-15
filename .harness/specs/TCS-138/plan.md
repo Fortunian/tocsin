@@ -1,372 +1,274 @@
-# TCS-138 plan: product coverage honesty and vendor run reporting (slice C0)
+# TCS-138 plan, slice C1: product history marks, Cisco through Actions, launch-check index rule
 
-SLICE: C0 of #138
-SLICE-REASON: ordering: the per-product history import, the Cisco Actions import and the launch-check index-age check all edit the TCS-129 r2 files (the product import route, the product backfill workflow and script, src/app.ts, scripts/launch-check.sh). Those files are not on main yet, and the TCS-129 build is in its fix round now. C1 must start after TCS-129 merges. The ticket also says coverage honesty is "first and deployable alone".
+SLICE: C1 of #138
+SLICE-REASON: ordering: C0 (PR #142, 09ad82397aa6) merged the coverage honesty and the vendor run report; its plan deferred this rest until TCS-129 (8c5903f) merged, and it has now merged.
 
-## Scope of this slice (C0)
+## Already on main (BH-5802)
 
-1. Coverage honesty. Coverage for the `product` namespace is per product. A product reads `complete: false` until `product_catalog.history_complete = 1`. `/v1/check`, the stack upload route, the CLI and the MCP tools get it through `runCheck`. `/v1/status` gets a new `product_coverage` list.
-2. Vendor run reporting. Each vendor CSAF run states index entries read, new entries, documents fetched and advisories written. A run that reads 0 index entries is `failed`. The time and count of the last good index read are stored on `sources` and shown on `/v1/status`.
+- 09ad82397aa6 (TCS-138 C0, PR #142) delivered scope item 1 (per-product coverage: `product_catalog.history_complete` and `coverage_since`, `partial_coverage` and CLI exit 3, `/v1/status` `product_coverage`) and most of item 4 (vendor run summary `index_entries`, `documents_fetched`, `advisories_written`; a 0-entry or non-2xx index read is a `failed` run; `sources.last_index_at` and `last_index_entries`). Its acceptance tests are on main: `tests/check/product-coverage.tcs-138.test.ts`, `tests/cli/product-coverage.tcs-138.test.ts`, `tests/ingest/vendor-run-report.tcs-138.test.ts`.
+- 8c5903f (TCS-129) delivered the CVE List v5 import route (`src/routes/internal-import-product.ts`), the workflow `.github/workflows/backfill-product.yml`, the script `scripts/backfill/cvelist-import.mjs` and `tests/watch/stack-backfill.tcs-129.test.ts` (1,000 old product advisories make 0 delivery rows). That last test is the ticket's `stack-backfill` acceptance test; this plan does not copy it.
+- 4b84282 (TCS-140) made range-less product advisories `check_advisory`. Not in this scope.
 
-## Left for C1 (a child of #138, after TCS-129 merges)
-
-- History import for the catalog products. The product import route sets `history_complete = 1` and `coverage_since` per product through `markProductHistoryComplete` (added in C0). It does not use the namespace-wide `backfill` row. C1 posts the note on #129 that the history part moved here.
-- Cisco without the Workers 403: a scheduled GitHub Actions job that fetches the Cisco CSAF files and posts them to an import route. If that fails, C1 disables the source row and marks the Cisco products `complete: false` with a warning. Never a fake browser User-Agent.
-- `scripts/launch-check.sh`: FAIL when a vendor source has `last_index_at` older than 48 hours or null. C0 puts `last_index_at` on `/v1/status`.
-- The acceptance test `tests/watch/stack-backfill.tcs-NN.test.ts`. The TCS-129 r2 branch already carries `tests/watch/stack-backfill.tcs-129.test.ts`.
-- The post-deploy probe: nginx 1.20.0 returns at least 1 CVE after the import.
+Left (this plan):
+1. The import route never calls `markProductHistoryComplete`. No product can ever read `complete: true` in prod (C0 plan line 13, D27).
+2. Cisco: the cron still fetches `cisco.com` from Workers and gets HTTP 403 on every tick.
+3. launch-check has no rule on the vendor index read (C0 put `last_index_at` on `/v1/status`; the script does not read it).
+4. The note on #129 that the history part moved here.
 
 ## Spec changes from comments
 
-none
-
-The thread has 0 comments (checked 2026-12-15 15:3xZ, `gh issue view 138 --json comments` returned `[]`).
-
-## Already on main?
-
-No. `git log origin/main --since=2026-12-15T15:28:30Z` is empty. Main head is 8a9cf81 (TCS-128), the same as the base. No commit on main touches `history_complete`, `product_coverage` or `last_index_at` (`git log origin/main -S` checks in the build: VALIDATE in T0).
-
-## Graph evidence
-
-CodeGraph is not available on this box. I used grep and read the files.
-- `runCheck` (src/check/run.ts) callers: src/routes/check.ts:58 and :70 (POST /v1/check, deps and lockfile), src/routes/watchlists-stack.ts:115 (stack upload). The CLI `check` and `stack check` and the MCP `check` and `stackCheck` tools reach it through POST /v1/check.
-- `coverageFor` (src/check/coverage.ts) callers: src/check/run.ts:81, src/site/data.ts:205 and :211. site/data.ts passes only OSV ecosystems and `RUNTIMES` (`node php python go deno bun`), never `product`.
-- `resolveProducts` / `PRODUCT_ALIAS_SQL` (src/check/product.ts) callers: run.ts:55, watchlists-stack.ts:109. EXPLAIN pin: tests/routes/check-plan.tcs-124.test.ts:35.
-- `runCsafIngester` (src/ingest/csaf.ts:370) callers: vendor-cisco.ts, vendor-fortinet.ts, vendor-paloalto.ts, through src/ingest/registry.ts.
-- `loadStatus` (src/site/data.ts:157) callers: src/routes/status.ts (JSON), src/routes/site.ts:28 (HTML /status), the home page and the badge (no `coverage` option, so no product read).
+- 7741769690 (board-harness-board, the C0 results sweep): no scope change. It says that the history import, the Cisco 403 fix and the post-deploy nginx probe are still open. This plan delivers the first two (T2, T3 to T6). The probe is post-deploy (QA screens, PR body).
 
 ## Reproduction
 
-REPRO: npx vitest run --project api tests/check/product-coverage.tcs-138.test.ts
-OBSERVED: POST /v1/check with `{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.20.0"}]}` and no nginx advisory answers `affected: []`, `skipped: []` and `coverage: [{"ecosystem":"product","since":"2026-12-15T03:26:44.333Z","complete":true}]`. The CLI then exits 0. The existing assertion tests/check/product.tcs-124.test.ts:115 (`cov?.complete` is `true`) pins this defect on main. A vendor CSAF run whose index parses to 0 entries returns `errors: []`, so the run is `ok` and looks the same as a run that found nothing new.
-EXPECTED: A product with `history_complete = 0` and no finding is in `skipped` as `partial_coverage`, its coverage entry says `complete: false`, and the CLI exits 3. A vendor run with an index of 0 entries is `failed`. A run with 0 new entries is `ok` with `index_entries` greater than 0 in its summary.
-ROOT CAUSE: src/check/coverage.ts:63 maps the whole `product` ecosystem to the `cvelist` source row, and src/check/coverage.ts:113 calls an ecosystem complete when that source row has `coverage_since`. The cvelist delta starts on 2026-12-15, so its `coverage_since` is set from the first tick, and every product reads complete with no history. Second cause: src/ingest/csaf.ts:388 filters the index by the cursor and never counts or checks the entries it read.
-BLAST RADIUS: POST /v1/check (src/routes/check.ts:58, :70), the stack upload route (src/routes/watchlists-stack.ts:115), CLI `tocsin check` and `tocsin stack check`, MCP `check` and `stackCheck`, and GET /v1/status. On the ingest side: the 3 vendor sources vendor-cisco, vendor-fortinet and vendor-paloalto.
+REPRO: npx vitest run --project api tests/routes/import-product-history.tcs-138.test.ts
+OBSERVED: after a full import pass (`start: true`, then `final: true`) through `POST /v1/internal/import-product`, every enabled catalog product still has `history_complete = 0`, so `POST /v1/check` for nginx 1.20.0 answers coverage `complete: false` forever. In prod, `vendor-cisco` has `last_ok_at` NULL and `last_error = "vendor-cisco index HTTP 403 ..."` on every tick, and nothing else reads the Cisco feed.
+EXPECTED: the final batch of a full pass sets `history_complete = 1` and `coverage_since` on each product that was enabled and in the catalog when the pass started. Cisco documents arrive through a scheduled GitHub Actions job and the import route. launch-check FAILs a vendor source with no good index read in 48 hours.
+ROOT CAUSE: src/routes/internal-import-product.ts:101 (the final batch writes only the namespace-wide `backfill` row through `BACKFILL_UPSERT_SQL` at line 103; no per-product writer runs). Cisco: src/ingest/csaf.ts:392 (`ctx.fetch(indexUrl)` from Workers egress is the only path to the Cisco feed). launch-check: scripts/launch-check.sh:348 (`vendor-age` reads `last_ok_at` only, never `last_index_at`).
+BLAST RADIUS: callers of `runCsafIngester` (src/ingest/vendor-cisco.ts, vendor-fortinet.ts, vendor-paloalto.ts through src/ingest/registry.ts `defaultRegistry`); readers of `product_catalog.history_complete` (`PRODUCT_ALIAS_SQL` in src/check/product.ts for POST /v1/check, the stack upload route src/routes/watchlists-stack.ts, MCP `check`/`stackCheck`, CLI `tocsin check`/`tocsin stack check`; `PRODUCT_HISTORY_SQL` in src/site/data.ts for GET /v1/status). Codegraph was not available; this list comes from grep of the symbol names.
 
-## Tables looked at
-
-- none: this plan adds no table. It adds 2 columns to `product_catalog` and 2 columns to `sources`.
-- `backfill`: one row per OSV ecosystem. TCS-129 r2 writes one namespace-wide `product` row there, and the ticket says "Do not key this on one namespace-wide flag". A row per product in `backfill` would also mix product ids into the OSV paths of src/site/data.ts (`osvEcosystems` fallback, `cov-count` in launch-check). Not used.
-- `product_catalog` (8 columns after this change, under 200 rows in 12 months): one row per product already. The ticket names it. `history_complete` and `coverage_since` go here.
-- `sources` (12 columns after this change, about 20 rows): one row per source already, with `last_ok_at`, `last_error` and `coverage_since`. `last_index_at` and `last_index_entries` go here.
-- `settings`: for operator knobs, not run state. Not used.
-
-## Tests that must change
-
-- `tests/check/product.tcs-124.test.ts`: it asserts that a product check has coverage `complete: true` when only the cvelist delta runs (line 115). This ticket changes that premise: a product with no imported history is `complete: false`.
-- `tests/routes/status-live.tcs-111.test.ts`: it pins the status batch at `2 + ledgers + 3` statements. This ticket adds 1 statement (the product coverage read) to the same batch, so the base becomes `2 + ledgers + 4`.
-
-## Changed symbols
-
-- format `migrations/0046_product_history_coverage.sql`: new migration, 4 `ALTER TABLE ... ADD COLUMN`.
-- format `PRODUCT_ALIAS_SQL`: also selects `c.history_complete` and `c.coverage_since`. callers: left alone: watchlists-stack.ts ignores the new fields.
-- function `resolveProducts`: also returns `history: Map<productId, { history_complete, coverage_since }>`. callers: left alone: watchlists-stack.ts reads only `deps` and `unknown`.
-- function `markProductHistoryComplete` (new, src/check/product.ts): sets `history_complete = 1` and `coverage_since` for one product. The C1 import route is its production caller.
-- interface `Coverage`: optional `product` (the catalog id), present only on `product` entries.
-- function `coverageFor`: takes an optional per-product history list. A `product` ecosystem gives one entry per checked product. callers: left alone: src/site/data.ts never passes `product`.
-- function `runCheck`: the `partial_coverage` decision for a product dependency uses the entry of its own product.
-- function `loadStatus`: with `coverage: true` it adds 1 statement and a `product_coverage` list.
-- format `STATUS_SOURCES_SQL`: adds `last_index_at` and `last_index_entries`.
-- route `POST /v1/check`: per-product coverage entries; `partial_coverage` for a product with no history.
-- route `GET /v1/status`: new key `product_coverage`; each source has `last_index_at` and `last_index_entries`.
-- function `runCsafIngester`: throws when the index has 0 entries; writes `last_index_at` and `last_index_entries`; sets `result.summary`.
-- function `mergeCoverage` and `coverageLine` (packages/cli/src/check.ts): merge key is ecosystem plus product; the line names the product.
-
-## Design collisions
-
-- `GET /v1/status`: combine. TCS-129 r2 adds a `products` block in src/routes/status.ts. This plan adds `product_coverage` in src/site/data.ts and does not edit src/routes/status.ts. The 2 keys have different names, so both merge as they are.
-- `GET /v1/status`: combine — PR #141 (00302543fb3c) exports `PRODUCT_COVERAGE_SQL` and `loadProductCoverage` from src/routes/status.ts (it answers "has at least one advisory"), as a third parallel read outside the `loadStatus` batch. This plan's constant in src/site/data.ts must take a different name (for example `PRODUCT_HISTORY_SQL`), so the two exports never clash on import or grep. The `products` key (advisory presence, read by launch-check `cov-product`) and `product_coverage` (history imported) stay separate keys. #141 adds no statement to the `loadStatus` batch, so the `2 + ledgers + 4` count in `status-live.tcs-111` still holds.
-- `POST /v1/check`: combine — PR #141 (00302543fb3c) does not edit src/routes/check.ts or src/check/; it only adds the launch-check `stack-smoke` call (nginx 1.20.0 must list CVE-2021-23017 in `affected`). This plan keeps a product with a finding in `affected` and only adds `partial_coverage` for a product with no finding, so `stack-smoke` still passes. The #141 import route writes the namespace-wide `backfill` row for `product`; this plan does not read that row for product coverage (per-product `history_complete` only), and C1 wires `markProductHistoryComplete` into that route.
-- `PRODUCT_ALIAS_SQL` / `resolveProducts`: no open PR changes them (TCS-129 r2 does not touch src/check/product.ts).
-
-## Sibling claims (not touched)
-
-- TCS-129 (live build, fix round): its claim holds the product import route, the product backfill workflow and script, src/app.ts, src/routes/status.ts, src/ingest/cvelist.ts, src/ingest/registry.ts, scripts/launch-check.sh, docs/INFRASTRUCTURE.md, the site files and its migrations 0043 to 0045. This plan does not edit them. The C1 work that needs them waits for TCS-129 to merge.
-- One overlap is kept on purpose: the TCS-124 product test listed under "Tests that must change" is also in the TCS-129 claim. The two edits touch different lines (TCS-129 edits the 20-product SELECT at line 11; this plan edits the coverage assertion at line 113 to 115). It cannot be avoided, because that assertion pins the defect.
-- Migration number: TCS-129 r2 uses 0043, 0044 and 0045. This plan uses 0046 so the 2 PRs do not collide. Wrangler applies unapplied migrations by name, so either merge order works.
-
-## Files to touch
-
-1. `migrations/0046_product_history_coverage.sql` (new)
-2. `tests/worker/migrations.d/0046_product_history_coverage.txt` (new, empty registry file)
-3. `src/check/product.ts`
-4. `src/check/coverage.ts`
-5. `src/check/run.ts`
-6. `src/site/data.ts` (conflict hotspot #1; see Shared files)
-7. `src/ingest/csaf.ts`
-8. `packages/cli/src/check.ts`
-9. `docs/API.md`
-10. `site/docs.generated.ts` (generated by `npm run gen:docs` from docs/API.md)
-11. `docs/api/sources/vendor-cisco.md`
-12. `docs/api/sources/vendor-fortinet.md`
-13. `docs/api/sources/vendor-paloalto.md`
-14. `tests/check/product-coverage.tcs-138.test.ts` (new)
-15. `tests/ingest/vendor-run-report.tcs-138.test.ts` (new)
-16. `tests/routes/status-product-coverage.tcs-138.test.ts` (new)
-17. `tests/cli/product-coverage.tcs-138.test.ts` (new)
-18. `tests/mcp/stack-check.tcs-138.test.ts` (new)
-19. `tests/check/product.tcs-124.test.ts` (test change, see above)
-20. `tests/routes/status-live.tcs-111.test.ts` (test change, see above)
-
-## Shared files
-
-- `src/site/data.ts` is conflict hotspot #1 (1 conflict, 1 rebase in 30 days). The change is 1 SQL constant (2 more columns), 1 more statement in the coverage batch and 1 new key. There is no smaller seam: `loadStatus` owns the one status batch, and a second batch would break the one-round-trip rule. TCS-129 r2 does not edit this file.
-- `docs/API.md` is the hand-written API page (the `/v1/check` coverage paragraph and the `/v1/status` example live only there). `site/docs.generated.ts` is its generated view; the build runs `npm run gen:docs`, never a hand edit. Vendor run reporting goes in the per-source folder `docs/api/sources/`, one line per vendor file.
-- `src/check/coverage.ts`: T3 and T4 edit `coverageFor`, the `Coverage` and `CoverageRows` types, and add the one per-product helper that both the check and the status use. The root cause is in this file (lines 63 and 113). A new file cannot change the rule that `coverageFor` applies, and a second home for the helper would let the check and the status drift.
-- `docs/RETENTION.md`: not edited. The T1 migration header only cites its existing rule for reference rows (`product_catalog`, `sources`). This plan adds no growing table, so the page needs no new line.
-- `scripts/launch-check.sh`: not edited in C0. It is in the TCS-129 claim, and the 48-hour vendor check is C1 work after TCS-129 merges.
-- `src/ingest/registry.ts`: not edited. It is in the TCS-129 claim. It is named only as the caller of `runCsafIngester`; its `failed` and `last_error` handling is used as it is.
-- `tests/routes/coverage-hold.tcs-109.test.ts`: not edited. It is a regression suite that T3 runs; new cases go in the new `*.tcs-138.*` files.
-- `tests/routes/status-coverage.tcs-32.test.ts`: not edited. It is a regression suite that T4 runs; new cases go in `tests/routes/status-product-coverage.tcs-138.test.ts`.
-- `tests/worker/migrations.tcs-1.test.ts`: not edited. T1 runs it; the migration registers through the new file `tests/worker/migrations.d/0046_product_history_coverage.txt` (one file per migration).
-
-## Verify (run, not edited)
-
-- `npm run typecheck`
-- `npm test`
-- `tests/routes/check-plan.tcs-124.test.ts` (EXPLAIN of PRODUCT_ALIAS_SQL must still show the 2 primary key seeks)
-- `tests/worker/migrations.tcs-1.test.ts` (reads the migrations.d registry)
-- `tests/ingest/vendor-cisco.tcs-128.test.ts`, `vendor-fortinet.tcs-128.test.ts`, `vendor-paloalto.tcs-128.test.ts`, `csaf.tcs-128.test.ts`
-- `tests/routes/status-coverage.tcs-32.test.ts`, `status-ledger.tcs-50.test.ts`, `coverage-hold.tcs-109.test.ts`, `pending-release.tcs-113.test.ts`
-- `tests/cli/check-coverage.tcs-32.test.ts`, `tests/cli/stack.tcs-125.test.ts`, `tests/mcp/stack-check.tcs-125.test.ts`, `tests/watch/stack.tcs-125.test.ts`
-- the docs freshness test in `tests/docs/`
+Proof on this box that a non-Workers egress reaches the Cisco feed (2026-12-15 ~17:55Z): `curl -sS -w '%{http_code}' https://www.cisco.com/.well-known/csaf/changes.csv` answered `200`, 178,738 bytes, 2,901 lines, first line `2026/cisco-sa-nginx-nov-2026-e8jska2s.json,2026-12-15T14:00:22Z`. The same request with the honest UA `tocsin-import (+https://github.com/Fortunian/tocsin)` also answered 200. No browser UA was used.
 
 ## Tasks
 
-### T0. Prove the defect on the base
-Write `tests/check/product-coverage.tcs-138.test.ts` and `tests/ingest/vendor-run-report.tcs-138.test.ts` first (T7, T8), run them on the unchanged code and save the output as red.txt. Check main once more for the symbols.
-VALIDATE: npx vitest run --project api tests/check/product-coverage.tcs-138.test.ts tests/ingest/vendor-run-report.tcs-138.test.ts exits non-zero on the base commit; git log origin/main -Shistory_complete -Slast_index_at --oneline prints nothing
-SATISFIES: CLAUDE.md "A ticket is done when its acceptance tests fail before the change and pass after it"; ticket Why item 1 "a user reads an old, vulnerable version as clean"
+### T0. Red tests first
+Write the 4 new test files (Acceptance tests below) and run them on the base. They must fail for the reasons in the Reproduction.
+VALIDATE: npx vitest run --project api tests/routes/import-product-history.tcs-138.test.ts tests/routes/internal-import-csaf.tcs-138.test.ts tests/ingest/vendor-cisco-import.tcs-138.test.ts; npx vitest run --project launch tests/launch/launch-vendor-index.tcs-138.test.ts — all red on the base, output saved as red.txt
+SATISFIES: "A ticket is done when its acceptance tests fail before the change and pass after it" (CLAUDE.md verification contract)
 
-### T1. Migration 0046
-`migrations/0046_product_history_coverage.sql`, additive only:
-```
-ALTER TABLE product_catalog ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE product_catalog ADD COLUMN coverage_since TEXT;
-ALTER TABLE sources ADD COLUMN last_index_at TEXT;
-ALTER TABLE sources ADD COLUMN last_index_entries INTEGER;
-```
-The header states: every product starts at 0, because no product history is imported yet (production holds 1 product advisory); the writer (`markProductHistoryComplete`, called by the C1 import route) and the readers (`PRODUCT_ALIAS_SQL`, `PRODUCT_COVERAGE_SQL`, `STATUS_SOURCES_SQL`, `runCsafIngester`); the queries and their indexes (product_catalog PRIMARY KEY for the check read; a bounded read of under 200 reference rows for status; sources PRIMARY KEY for the vendor UPDATE); retention: reference rows, the same rule as `product_catalog` and `sources` in docs/RETENTION.md (no delete job, no growth per run). No DROP, no rename, no CHECK list. Add the empty registry file `tests/worker/migrations.d/0046_product_history_coverage.txt`.
-VALIDATE: npm run migrate:local exits 0; npx vitest run --project api tests/worker/migrations.tcs-1.test.ts passes
-SATISFIES: ticket Scope 1 "a row per product, for example in backfill or on product_catalog: history_complete, coverage_since"
+### T1. Migration 0049: Cisco is fed by the import job
+`migrations/0049_cisco_import_mode.sql`: one `UPDATE sources SET config_json = json_set(config_json, '$.fetch', 'import', '$.import_max_age_hours', 48) WHERE id = 'vendor-cisco'`. No schema change, no new table, no new index. Header: why (Workers egress gets 403; proof above), the readers (`runCsafIngester`, the import route), the rollback (`json_remove(config_json, '$.fetch')` brings back the Workers fetch), and that a re-run is a no-op (json_set of the same values). Register `tests/worker/migrations.d/0049_cisco_import_mode.txt` (empty). Update `tests/worker/sources.d/vendor-cisco.json` to the new seeded config (TEST-CHANGE below).
+VALIDATE: npm run migrate:local && npx vitest run --project api tests/worker/migrations.tcs-1.test.ts
+SATISFIES: "Cisco: get the Cisco advisories without the Workers 403 ... fetch in a scheduled GitHub Actions job and post through the import route"
 
-### T2. Per-product history in the product read (src/check/product.ts)
-- `PRODUCT_ALIAS_SQL` also selects `c.history_complete AS history_complete, c.coverage_since AS coverage_since`. No new statement and no new join, so the check keeps its statement count.
-- `resolveProducts` also returns `history: { product: string; complete: boolean; since: string | null }[]` (one per resolved catalog id, deduped).
-- New `PRODUCT_HISTORY_DONE_SQL = "UPDATE product_catalog SET history_complete = 1, coverage_since = ? WHERE id = ?"` and `markProductHistoryComplete(db, productId, since)`. It is the one writer of the flag. The C1 import route calls it after the last batch of a product. In C0 only the tests call it (the ticket's "after its import" case).
-VALIDATE: npx vitest run --project api tests/check/product-coverage.tcs-138.test.ts tests/routes/check-plan.tcs-124.test.ts passes
-SATISFIES: ticket Scope 1 "Set history_complete per product"; acceptance "the same product after its import returns complete: true"
+### T2. Per-product history mark on the final import batch
+- `src/check/product.ts`: new `PRODUCT_HISTORY_IMPORTED_SQL = "UPDATE product_catalog SET history_complete = 1, coverage_since = ?1 WHERE enabled = 1 AND history_complete = 0 AND julianday(added_at) <= julianday(?2)"` and `markImportedProductsComplete(db, since, startedAt): Promise<number>` (returns `meta.changes`). `markProductHistoryComplete` stays unchanged.
+- `src/routes/internal-import-product.ts`: `BACKFILL_UPSERT_SQL ... RETURNING` already returns `started_at` and `coverage_since`; read them. When `final === 1`, call `markImportedProductsComplete(db, row.coverage_since ?? oldest ?? started_at, row.started_at)` after the backfill row write (so a product is never marked before its last batch is stored). Add `products_marked` to the JSON answer. A request that is not final marks nothing.
+- `scripts/backfill/cvelist-import.mjs`: print `products_marked` from the final answer (1 line). No other change.
+VALIDATE: npx vitest run --project api tests/routes/import-product-history.tcs-138.test.ts tests/routes/internal-import-product.tcs-129.test.ts tests/watch/stack-backfill.tcs-129.test.ts tests/check/product-coverage.tcs-138.test.ts
+SATISFIES: "Set history_complete per product only when its import finished" and "the same product after its import returns complete: true; one incomplete product does not mark another product incomplete"
 
-### T3. Per-product coverage in coverageFor and runCheck (src/check/coverage.ts, src/check/run.ts)
-- `Coverage` gets an optional `product?: string`.
-- `CoverageRows` gets an optional `products?: { product: string; complete: boolean; since: string | null }[]`.
-- In `coverageFor`, the `product` ecosystem gives one entry per product of `rows.products`, sorted by product id: `{ ecosystem: "product", product, since: p.since ?? cvelist.coverage_since ?? null, complete: p.complete && cvelist row has coverage_since }`. When no product resolved, no `product` entry. The other ecosystems are unchanged.
-- In `runCheck`, pass `products.history` into `coverageFor`. Key the partial map by `product:<id>` for a product dependency (its `name` is the catalog id after `resolveProducts`) and by ecosystem for the rest. A product with no finding and no other skip reason gets `{ reason: "partial_coverage", since }`. A product with a finding stays in `affected`.
-- No new statement in the check batch.
-VALIDATE: npx vitest run --project api tests/check/product-coverage.tcs-138.test.ts tests/check/product.tcs-124.test.ts tests/routes/coverage-hold.tcs-109.test.ts tests/routes/pending-release.tcs-113.test.ts passes
-SATISFIES: ticket Scope 1 "a product reads complete: false until its history is imported ... a check on a product without history gives partial_coverage ... Do not key this on one namespace-wide flag"
+### T3. Split the CSAF ledger loop so a route can use it
+`src/ingest/csaf.ts`, no behavior change for the Workers fetch path:
+- Extract `recordIndex(vendor, db, cfg, id, text, nowIso, retry)`: readIndex, throw on 0 entries, `SET_INDEX_READ_SQL`, enqueue entries newer than the cursor, `SET_CURSOR_SQL`. Returns `{ index_entries, new_entries, cursor }`.
+- Extract `ingestCsafDocument(db, id, row, fetched: { body } | { error }, opts)`: the body of today's per-row loop (parse, `resolveProducts`, `build`, `upsertAdvisory`, ledger `mark`, the write cap). Returns the counts and `stopped`.
+- New ledger statement `byIds`: `SELECT doc_id, url, attempts FROM <table> WHERE doc_id IN (SELECT value FROM json_each(?))` (PRIMARY KEY seek).
+- `runCsafIngester`: when `cfg.fetch === "import"`, do not fetch. Read `SELECT last_index_at, last_index_entries FROM sources WHERE id = ?` (PRIMARY KEY). If `last_index_at` is null or older than `import_max_age_hours` (config knob, code fallback `CSAF_DEFAULTS.import_max_age_hours = 48`, comment names the config key), throw `"<id> is fed by the import job; no index read since <t> (max <h> h)"`, so the registry records `failed`. Else return ok with summary `fetch=import last_index_at=<t> index_entries=<n>`. Otherwise the code path is today's, built from the 2 helpers.
+VALIDATE: npx vitest run --project api tests/ingest/vendor-cisco-import.tcs-138.test.ts tests/ingest/vendor-run-report.tcs-138.test.ts tests/ingest/csaf.tcs-128.test.ts tests/ingest/vendor-cisco.tcs-128.test.ts tests/ingest/vendor-fortinet.tcs-128.test.ts tests/ingest/vendor-paloalto.tcs-128.test.ts
+SATISFIES: "A run that could not read its index is failed, not ok" (for the import-fed Cisco row) and "Cisco: get the Cisco advisories without the Workers 403"
 
-### T4. Product coverage and index fields on /v1/status (src/site/data.ts)
-- `STATUS_SOURCES_SQL` adds `last_index_at, last_index_entries`.
-- New `PRODUCT_COVERAGE_SQL = "SELECT id, history_complete, coverage_since FROM product_catalog WHERE enabled = 1 ORDER BY id"` in `coverageStmts` (the same batch, only with `coverage: true`).
-- `data.product_coverage = [{ product, since, complete }]`, built by the same rule as T3 (one shared helper in src/check/coverage.ts, so the check and status cannot drift).
-- The HTML page /status is not changed.
-VALIDATE: npx vitest run --project api tests/routes/status-product-coverage.tcs-138.test.ts tests/routes/status-live.tcs-111.test.ts tests/routes/status-coverage.tcs-32.test.ts tests/routes/status-ledger.tcs-50.test.ts passes
-SATISFIES: ticket Scope 1 "/v1/check, /v1/status ... use it"
+### T4. The CSAF import route
+New `src/routes/internal-import-csaf.ts`, mounted in `src/app.ts` as `app.route("/v1/internal/import-csaf", internalImportCsaf)` beside the other internal imports. Same `auth` (Bearer `IMPORT_TOKEN`) and the `import.max_body_bytes` body limit as `internal-import.ts`. `:source` must be a key of a code map `{ "vendor-cisco": CISCO, "vendor-fortinet": FORTINET, "vendor-paloalto": PALOALTO }` (404 otherwise) and its sources row must have `config_json.fetch = "import"` (409 otherwise, so the route never writes for a Workers-fed source).
+- `GET /:source`: `{ source, cursor, last_index_at, last_index_entries, max_docs, due: [{ doc_id, url }] }`. `due` = `duePending` then `dueFailed`, at most `max_docs_per_tick` (config knob). 1 PK read of sources plus 2 ledger reads on `idx_vendor_cisco_docs_state_next`.
+- `POST /:source/index` body `{ index: "<raw index text>" }`: `recordIndex`. 0 entries answers 422 and writes nothing. Answer `{ index_entries, new_entries, cursor }`.
+- `POST /:source/documents` body `{ documents: [{ doc_id, document } | { doc_id, error }] }`, at most `max_docs_per_tick` items (413 over). The ledger row (url, attempts) comes from `byIds`. A `doc_id` with no ledger row is counted in `unknown` and skipped (no write). Each known row goes through `ingestCsafDocument`; an `error` item is a failed fetch with the same retry rule as the cron. Answer `{ ok, empty, failed, unknown, upserted, unchanged, deferred, warnings }`.
+- The route never fetches a URL. The server writes advisories with `source = <id>` and `source_id = "<CVE>|<vendor:product>"`, idempotent on (source, source_id) through `upsertAdvisory`.
+VALIDATE: npx vitest run --project api tests/routes/internal-import-csaf.tcs-138.test.ts
+SATISFIES: "fetch in a scheduled GitHub Actions job and post through the import route (as the OSV backfill does)"
 
-### T5. CLI coverage per product (packages/cli/src/check.ts)
-- `isCoverage` accepts an optional string `product`.
-- `mergeCoverage` merges by `ecosystem + product`, so 2 products never merge into one entry.
-- `coverageLine` prints `product f5:nginx partial (since 2026-12-15)`.
-- The exit code logic does not change: partial coverage and 0 affected is exit 3 (`isPartial`). `tocsin stack check` already exits 3 when `skipped` is not empty; packages/cli/src/stack.ts is not changed.
-VALIDATE: npx vitest run --project cli tests/cli/product-coverage.tcs-138.test.ts tests/cli/check-coverage.tcs-32.test.ts tests/cli/stack.tcs-125.test.ts passes
-SATISFIES: ticket Scope 1 "the CLI ... so a check on a product without history gives partial_coverage and CLI exit 3, never exit 0"; acceptance "packages/cli test: tocsin check and tocsin stack check exit 3"
+### T5. The Actions job and its script
+- New `scripts/backfill/csaf-import.mjs`. Exported core `runCsafImport({ base, token, source, indexUrl, fetchApi, fetchVendor, maxRounds })` and a CLI `main()`. Steps: GET `/v1/internal/import-csaf/<source>`; fetch the vendor index with `fetchVendor`; POST it to `/index`; then up to `maxRounds` rounds: GET `due`, fetch each document URL (retry a 5xx or network error `IMPORT_RETRIES` times with backoff; a 4xx or a failed retry becomes an `{ error }` item), POST `/documents`. It stops when `due` is empty. Headers on vendor requests: `accept` and `user-agent: tocsin-import (+https://github.com/Fortunian/tocsin)` only. Exit 1 when the index fetch fails or reads 0 entries, so the Actions run is red.
+- New `.github/workflows/import-cisco.yml`: `schedule: cron "23 */6 * * *"` plus `workflow_dispatch`; `concurrency: import-cisco`, no cancel; `permissions: contents: read`; env `TOCSIN_URL: ${{ vars.TOCSIN_URL || 'https://tocsin.sh' }}`, `IMPORT_TOKEN: ${{ secrets.TOCSIN_IMPORT_TOKEN }}` (the existing secret); runs `node scripts/backfill/csaf-import.mjs --source vendor-cisco --index-url https://www.cisco.com/.well-known/csaf/changes.csv`. `timeout-minutes: 30`, the same pattern as backfill-product.yml.
+VALIDATE: npx vitest run --project api tests/routes/internal-import-csaf.tcs-138.test.ts (the script core against the real worker, vendor fetch faked) and the workflow YAML case in the same file
+SATISFIES: "Do not send a fake browser User-Agent to get past the block" and "fetch in a scheduled GitHub Actions job"
 
-### T6. Vendor run reporting (src/ingest/csaf.ts)
-- Read all index entries first: `const read = vendor.readIndex(...)`. If `read.length === 0`, throw `Error("<id> index read 0 entries from <url>")`. The registry records the run as `failed` with that text in `last_error`. A non-2xx index answer already throws (`index HTTP 403 for ...`); keep that.
-- After a good index read, one statement: `UPDATE sources SET last_index_at = ?, last_index_entries = ? WHERE id = ?` (primary key).
-- `result.summary = "index_entries=<n> new_entries=<m> documents_fetched=<f> advisories_written=<w>"`. The registry already puts the summary before the errors in `last_error` of a failed run. The JSON log line gets `index_entries` and `new_entries`.
-- No new knob, no fetch header change. The Cisco 403 stays a `failed` run in C0.
-VALIDATE: npx vitest run --project api tests/ingest/vendor-run-report.tcs-138.test.ts tests/ingest/csaf.tcs-128.test.ts tests/ingest/vendor-cisco.tcs-128.test.ts tests/ingest/vendor-fortinet.tcs-128.test.ts tests/ingest/vendor-paloalto.tcs-128.test.ts passes
-SATISFIES: ticket Scope 4 "the run summary states index entries read, documents fetched, advisories written. A run that could not read its index is failed, not ok"; Why item 3 "A run that reads nothing must not look the same as a run that read the index and found nothing new"
+### T6. launch-check: `vendor-index`
+`scripts/launch-check.sh`, inside the `PRODUCT_CHECK=1` block after `vendor-age`: a new check `vendor-index`. It reads `/v1/status` `sources[]` where `id` starts with `vendor-`. A source FAILs when `last_index_at` is null ("no index read yet") or older than `VENDOR_MAX_AGE_HOURS` (the existing knob, default 48). The FAIL line names each source with its `last_index_at` and `last_index_entries`. A disabled source is not in `/v1/status` (`STATUS_SOURCES_SQL` reads `enabled = 1`), so it is not judged. Update the header comment list.
+VALIDATE: npx vitest run --project launch tests/launch/launch-vendor-index.tcs-138.test.ts tests/launch/launch-check.tcs-129.test.ts
+SATISFIES: "launch-check fails when a vendor source has read 0 index entries for 48 hours"
 
-### T7. Acceptance tests: coverage
-Write `tests/check/product-coverage.tcs-138.test.ts`, `tests/routes/status-product-coverage.tcs-138.test.ts`, `tests/cli/product-coverage.tcs-138.test.ts` and `tests/mcp/stack-check.tcs-138.test.ts` (cases in "Acceptance tests" below). Change the 2 tests under "Tests that must change". Each new test seeds its own rows with ids unique to TCS-138 and uses RFC 5737 IPs.
-VALIDATE: npx vitest run --project api tests/check/product-coverage.tcs-138.test.ts tests/routes/status-product-coverage.tcs-138.test.ts && npx vitest run --project cli tests/cli/product-coverage.tcs-138.test.ts && npx vitest run --project mcp tests/mcp/stack-check.tcs-138.test.ts passes; a mutation (coverageFor returns complete: true for product) turns the first file red
-SATISFIES: ticket acceptance "tests/check/product-coverage.tcs-NN.test.ts" and "packages/cli test"
+### T7. Docs
+- `docs/INFRASTRUCTURE.md`: a short section: product history import marks products complete on its final batch (`products_marked`); the Cisco Actions job (schedule, the secret, how to run it by hand, the fallback if Actions also gets 403: set `enabled = 0` on the row); the launch-check `vendor-index` check.
+- `docs/api/sources/vendor-cisco.md`: replace the C0 line "C1 owns the fix" with the import mode (`fetch: "import"`, `import_max_age_hours`, the route paths).
+- `docs/BACKFILL.md`: one line under the product import that the final batch sets `history_complete`, and a rerun is needed once after deploy (prod may already have `done_at`).
+VALIDATE: grep -n "import-csaf" docs/INFRASTRUCTURE.md docs/api/sources/vendor-cisco.md && grep -n "history_complete" docs/BACKFILL.md
+SATISFIES: "If neither works, disable the source row, mark Cisco products complete: false with a warning, and say so in the PR body" (the fallback is documented as an operator step)
 
-### T8. Acceptance test: vendor run report
-Write `tests/ingest/vendor-run-report.tcs-138.test.ts` on the existing fake (`tests/ingest/vendor-fake.tcs-128.ts`, 0 network calls; a spy on `globalThis.fetch` asserts 0 real calls).
-VALIDATE: npx vitest run --project api tests/ingest/vendor-run-report.tcs-138.test.ts passes; a mutation (remove the 0-entries throw) turns it red
-SATISFIES: ticket acceptance "tests/ingest/vendor-run-report.tcs-NN.test.ts"
+### T8. Note on #129
+Post one comment on Fortunian/tocsin#129: the history part of wave 6 (per-product `history_complete` from the CVE List import) moved to #138 and its PR. Plain STE, PR link. Run it once, after the PR is open.
+VALIDATE: gh issue view 129 -R Fortunian/tocsin --json comments -q '.comments[].body' | grep -c "#138"
+SATISFIES: "This moves the history part of wave 6 (#129) here; say so in a comment on #129"
 
-### T9. Docs
-- `docs/API.md`: the `/v1/check` coverage paragraph says a `product` entry is per product and carries `product`, and is `complete: false` until that product's history is imported. The `/v1/status` section adds `product_coverage`, `last_index_at` and `last_index_entries`.
-- `npm run gen:docs` regenerates `site/docs.generated.ts`.
-- `docs/api/sources/vendor-{cisco,fortinet,paloalto}.md`: one line each: the run summary fields, and an index of 0 entries is a failed run. vendor-cisco.md also states that Workers egress gets HTTP 403 from cisco.com today and C1 owns the fix.
-VALIDATE: npm run gen:docs then git diff --exit-code site/docs.generated.ts after commit; npx vitest run --project docs passes
-SATISFIES: ticket Scope 1 and Scope 4 (the published contract of /v1/check and /v1/status says what the code does; iron rule 10 "Advisory text that we publish is a fact")
+### T9. Final checks
+VALIDATE: npm run typecheck && npm test (one at a time, foreground)
+SATISFIES: "A ticket is done when its acceptance tests fail before the change and pass after it"
 
-### T10. Final checks
-VALIDATE: npm run typecheck exits 0; npm test exits 0 (one heavy check at a time, in the foreground)
-SATISFIES: CLAUDE.md verification contract
+## Files to touch
+
+1. `migrations/0049_cisco_import_mode.sql` (new)
+2. `src/check/product.ts`
+3. `src/routes/internal-import-product.ts`
+4. `src/ingest/csaf.ts`
+5. `src/routes/internal-import-csaf.ts` (new)
+6. `src/app.ts`
+7. `scripts/backfill/csaf-import.mjs` (new)
+8. `scripts/backfill/cvelist-import.mjs`
+9. `.github/workflows/import-cisco.yml` (new)
+10. `scripts/launch-check.sh`
+11. `docs/INFRASTRUCTURE.md`
+12. `docs/api/sources/vendor-cisco.md`
+13. `docs/BACKFILL.md`
+14. `tests/worker/migrations.d/0049_cisco_import_mode.txt` (new, empty)
+15. `tests/worker/sources.d/vendor-cisco.json`
+16. `tests/routes/import-product-history.tcs-138.test.ts` (new)
+17. `tests/routes/internal-import-csaf.tcs-138.test.ts` (new)
+18. `tests/ingest/vendor-cisco-import.tcs-138.test.ts` (new)
+19. `tests/launch/launch-vendor-index.tcs-138.test.ts` (new)
+
+## Verify (run, not edited)
+
+- `tests/worker/migrations.tcs-1.test.ts`, `tests/routes/internal-import-product.tcs-129.test.ts`, `tests/watch/stack-backfill.tcs-129.test.ts`, `tests/check/product-coverage.tcs-138.test.ts`, `tests/ingest/vendor-run-report.tcs-138.test.ts`, `tests/ingest/csaf.tcs-128.test.ts`, `tests/ingest/vendor-cisco.tcs-128.test.ts`, `tests/ingest/vendor-fortinet.tcs-128.test.ts`, `tests/ingest/vendor-paloalto.tcs-128.test.ts`, `tests/launch/launch-check.tcs-129.test.ts`, `tests/backfill/workflow.tcs-32.test.ts`, `npm run typecheck`, `npm test`.
+
+## Tests that must change
+
+- `tests/worker/sources.d/vendor-cisco.json`: the seeded config of vendor-cisco gains `"fetch":"import"` and `"import_max_age_hours":48` (migration 0049 changes the premise that the cron fetches cisco.com from Workers).
+- `tests/ingest/vendor-cisco.tcs-128.test.ts`: only if it runs the source through the seeded row config and asserts a Workers index fetch. Then the case sets `fetch` back to unset in its own setup (it tests the Workers path, which stays). If it builds its own config, no change. The executor checks this first and lists the result in the PR body.
+
+## Changed symbols
+
+- function `runCsafIngester`: gains the import mode (`fetch: "import"`); the Workers path is rebuilt from the 2 new helpers with the same statements. callers: left alone: vendor-fortinet.ts and vendor-paloalto.ts keep the Workers path (no `fetch` key).
+- function `recordIndex` (new, src/ingest/csaf.ts).
+- function `ingestCsafDocument` (new, src/ingest/csaf.ts).
+- function `ledgerStatements`: gains `byIds`.
+- function `markImportedProductsComplete` (new, src/check/product.ts).
+- format `PRODUCT_HISTORY_IMPORTED_SQL` (new).
+- route `POST /v1/internal/import-product`: the final batch marks products; the answer gains `products_marked`. callers: left alone: scripts/backfill/cvelist-import.mjs reads named fields only.
+- route `GET /v1/internal/import-csaf/:source` (new).
+- route `POST /v1/internal/import-csaf/:source/index` (new).
+- route `POST /v1/internal/import-csaf/:source/documents` (new).
+- verb `scripts/backfill/csaf-import.mjs` (new).
+- format `sources.config_json` of vendor-cisco: gains `fetch` and `import_max_age_hours`.
+- verb `scripts/launch-check.sh`: new check `vendor-index` under `PRODUCT_CHECK=1`.
+
+## Sibling claims (not touched)
+
+- TCS-139 (live, mail alert hardening) claims `docs/API.md`, `site/docs.generated.ts`, `src/routes/status.ts`, `migrations/0047_mail_alert_hardening.sql`, the `src/mail/*` files and its tests. This plan does not edit them. The internal import routes are documented in docs/INFRASTRUCTURE.md and docs/BACKFILL.md, not docs/API.md (docs/API.md documents no `/v1/internal/` route today). The migration number is 0049 because 0047 is TCS-139's and 0048 exists.
+
+## Shared files
+
+- `docs/BACKFILL.md`: T7 adds one line under the existing product import section (final batch sets `history_complete`; rerun once after deploy). The repo has no `docs/backfill.d/` folder, so the line goes in its sorted place in that section (BH-10004 item 5).
+- `docs/RETENTION.md`: not edited. The plan names it only as the place where the existing `vendor_cisco_docs` retention rule lives; this slice adds no table and no retention rule.
+- `scripts/launch-check.sh`: T6 adds the `vendor-index` check inside the existing `PRODUCT_CHECK=1` block. The script runs its checks inline and sources no per-check folder, so a new file cannot add a check; it reuses `VENDOR_MAX_AGE_HOURS` and the `/v1/status` read of that block.
+- `src/check/coverage.ts`: not edited. The plan names it only in the requirements table as the file C0 (09ad823) already changed.
+- `src/ingest/registry.ts`: not edited. The plan names it only in BLAST RADIUS as the path (`defaultRegistry`) through which the cron calls `runCsafIngester`; the import mode lives in the vendor-cisco config row and `src/ingest/csaf.ts`.
+- `src/site/data.ts`: not edited. This slice has no site change.
+- `tests/worker/migrations.tcs-1.test.ts`: not edited. It runs in T1 VALIDATE and Verify; migration 0049 registers through the new per-migration file `tests/worker/migrations.d/0049_cisco_import_mode.txt` instead.
+
+## Failure modes
+
+- Decision rule: (a) product mark. Marked: enabled = 1, history_complete = 0, added_at <= started_at, final request. Not marked: enabled = 0; added_at after started_at (catalog grew during the pass); a non-final request; already complete (keeps its first coverage_since); added_at same instant in another ISO form (`...00Z` vs `...00.000Z`, julianday compares equal, so marked). (b) Cisco cron in import mode. ok: last_index_at 1 h old; 47 h old. failed: null; 49 h old; unparseable text; `fetch` key set to another value ("worker") uses the Workers path. (c) launch-check `vendor-index`. ok: vendor-fortinet 2 h old with 30 entries. FAIL: null; 49 h old; a non-vendor source (cvelist, nvd-cpe) is never judged by this check (vendor-age still judges it). Source: assumed, every case seeded in the tests. Test: import-product-history, vendor-cisco-import and launch-vendor-index files.
+- Exit paths: route 401 (no token), 404 (unknown source), 409 (source not in import mode), 413 (body or item cap), 422 (index read 0 entries) all write nothing. 200 on `/documents` writes the ledger state per item. Script exit 1 on index failure leaves the cursor and ledger unchanged; a red Actions run is the signal. The cron run counter is the registry `last_run_at`. Test: internal-import-csaf file, one case per status.
+- Writer/reader round-trip: new format `config_json.fetch` / `import_max_age_hours`: writer migration 0049, readers `runCsafIngester` and the route. New JSON answers of the 3 routes: writer the route, reader `csaf-import.mjs`. Test: the script core runs against the real worker in internal-import-csaf.tcs-138.test.ts (writes advisories from `tests/fixtures/vendor-cisco/cisco-sa-iosxe-webui-privesc-j22saa4z.json`, then a second run writes 0).
+- Alert or freeze blast radius: no new alert. The new launch-check FAIL can fire on the first run after deploy for vendor-cisco until the Actions job runs once (1 line, 1 source); `PRODUCT_CHECK` is off until an operator sets it. The Cisco cron reads `failed` until the first Actions run: 1 source, the same state as today.
+- Defaults in prod: `import_max_age_hours = 48` (4 missed 6-hourly runs, and it matches launch-check's VENDOR_MAX_AGE_HOURS); Actions schedule every 6 h; `max_docs_per_tick` 20 per request (existing row value).
+- Status evidence: the Cisco row reads `ok` only after a good index POST in the last 48 h (`last_index_at`). A product reads complete only after the final batch of a full pass (`history_complete = 1`). `vendor-index` says ok only on a `last_index_at` inside the window.
 
 ## Edge cases
 
-- A check with 2 products, one complete and one not: only the incomplete one is `partial_coverage` (acceptance case 3).
-- A product with history but no cvelist `coverage_since` (the delta never ran): `complete: false`.
-- A product with a finding and no history: it stays in `affected`; coverage still says `complete: false`; CLI exit 1, never 0.
-- An unknown product name: `unknown_product` as before; no coverage entry for it.
-- A product named by 2 aliases in one check (`postgres`, `PostgreSQL`): one coverage entry (deduped by catalog id).
-- A disabled product (`enabled = 0`): not resolved (as today), and not in `product_coverage`.
-- The stack route stores deps by catalog id and calls `runCheck` again: alias kind 1 (the id itself) resolves, so history is read the same way.
-- A vendor index with entries all older than the cursor: `ok`, `new_entries=0`, `index_entries>0`, `last_index_at` updated.
-- A vendor index that answers 200 with a body that parses to 0 entries (HTML error page, empty RSS): `failed`, `last_index_at` not changed.
-- A vendor index 403: `failed` (unchanged behaviour), `last_index_at` not changed.
+- A prod `backfill` row for `product` may already have `done_at` from a run before this ships. Then no product is marked until the next pass. Operator step after deploy: run backfill-product.yml once (a full pass; the script sends `start: true` when `done_at` is set). The PR body says so.
+- A 5xx retry of the final batch marks again: the UPDATE skips rows already complete, so it is idempotent.
+- Cisco documents can be large. One `/documents` request holds at most `max_docs_per_tick` (20) documents and must stay under `import.max_body_bytes` (8 MB); the script splits a round in two when the JSON is over that size.
+- An index entry with a URL outside `doc_url_base`: the script fetches only the URLs the server gives in `due` (built by `readCiscoIndex` from the configured base).
+- The cursor seeded by 0042 is 2026-12-15, so the first Actions run enqueues only documents after that date. The Cisco history comes from the CVE List import (Cisco is a CNA there), not from this job.
 
-## Iron laws, how they apply
+## Tables looked at
 
-- Additive schema: 4 ADD COLUMN, no drop, no rename, no CHECK list. Not Supabase (D1), so no RLS.
-- Indexes: the check read uses the product_catalog and product_aliases primary keys (pinned by tests/routes/check-plan.tcs-124.test.ts). The status read is a bounded read of product_catalog (under 200 rows by catalog design, migration 0039 header), the same pattern as the `sources` read. The vendor UPDATE uses the sources primary key. The status test runs EXPLAIN QUERY PLAN on `PRODUCT_COVERAGE_SQL` and asserts it reads only `product_catalog` with no temp B-tree for a join.
-- Retention: no growing table. The new columns are on reference tables whose rows never grow per run.
-- No correlated subquery.
-- DB-driven config: no new limit, rate or threshold in C0. The 48-hour rule is a launch-check knob in C1 (`VENDOR_MAX_AGE_HOURS` style).
-- Dedup before spend: no metered call is added. The vendor fetches are free public feeds and keep their ledger.
-- De-AI voice: no LLM text. The CLI line and docs are plain sentences.
-- UI rules (sortable headers, list over cards, drill-down, 375 px): no screen changes. The HTML /status page is not edited.
-- Model ids: none.
-- Scalable tests: no vendor is called. The vendor tests use the fetch fake of TCS-128 and a spy that refuses real network calls. Each test seeds its own ids.
-- Repo iron rule 8 (feed reads are cheap): /v1/check keeps 1 batch with the same statement count. /v1/status adds 1 statement to its one batch.
-
-## Build-discipline rules that bite this ticket
-
-- D1 / D63: each acceptance test is run red on the base (T0) and against a mutation (T7, T8).
-- D2: the coverage tests go through POST /v1/check and GET /v1/status on `exports.default.fetch`, not only through `coverageFor`.
-- D9 / D13: a vendor run that read 0 index entries must not record `ok`.
-- D11: `history_complete` absent or 0 is incomplete; never `?? 1`.
-- D12: completeness is earned per product.
-- D25: no edits to TCS-129 files; no regenerated file except `site/docs.generated.ts` from `npm run gen:docs`.
-- D27: `markProductHistoryComplete` has no production caller in C0. The PR body says so, and C1 wires it into the import route.
-- D56: tests assert the fields this ticket owns (`product_coverage`, a coverage entry's `complete` and `product`, `skipped` reasons, `last_index_*`), never the whole payload.
-- D65: new cases in new `*.tcs-138.*` files; the 2 changed tests are listed with TEST-CHANGE lines.
-- D67: the PR body says `Refs #138`, never `Closes #138`, because C1 is still owed.
-
-## Performance
-
-- POST /v1/check: reads unchanged: 1 alias read (now 2 more columns), then 1 batch (cursor, candidate chunks, backfill, sources, optional node hold). Statement count unchanged.
-- GET /v1/status: 1 batch, base + 1 statement (`PRODUCT_COVERAGE_SQL`). The social read still runs in parallel (src/routes/status.ts, not changed).
-- Vendor run: + 1 UPDATE per run (3 sources, every 10 minutes).
-- Rows in 12 months: product_catalog under 200; sources about 20; no list screen.
-- No loading skeleton: no screen.
+- none: this plan adds no table (it adds no column either; 0049 updates one sources row).
 
 ## Entry points
 
-- POST /v1/check (existing API): touched, through `runCheck`.
-- Stack upload route `POST /v1/watchlists/:id/stack` (existing): touched, through `runCheck`; the answer carries the same coverage.
-- CLI `tocsin check` and `tocsin stack check`: touched (`check.ts` coverage line); `stack check` no change, because it already exits 3 on any skipped item.
-- MCP `check` and `stack_check` tools: no change, because they pass `skipped` through and call any skipped item "not checked" or "Not clean". A new test pins that for `partial_coverage`.
-- GET /v1/status (JSON): touched (`product_coverage`, source index fields).
-- HTML /status page: no change, because the ticket names /v1/status and a new table there would need its own sortable-header work; the JSON carries the data.
-- Site, nav, builders, in-app AI: no change, because this API has no such screens for product coverage.
+- no user-facing entry point: the change is an internal import route, a cron source mode, an Actions job and a launch-check rule. Users see the result through the existing POST /v1/check, CLI, MCP and /v1/status answers, which C0 already wired.
+
+## Iron laws that bite
+
+- Additive-only schema: 0049 is a data UPDATE of one config row; no DDL.
+- DB-driven knobs: `import_max_age_hours` is a config_json key with a code fallback in `CSAF_DEFAULTS` (comment names the key). The route caps read `max_docs_per_tick` and `import.max_body_bytes` rows. No new literal limit without a row.
+- Idempotent ingestion on (source, source_id): every write goes through `upsertAdvisory`; the ledger keys on `doc_id`.
+- No delivery from history: the 30-day age rule is unchanged; `tests/watch/stack-backfill.tcs-129.test.ts` runs in Verify.
+- Indexes: no new query on a new table. New reads: sources PK, ledger PK (`byIds`), ledger `idx_vendor_cisco_docs_state_next` (existing statements), product_catalog bounded under 200 rows (the UPDATE scans it; reference table). EXPLAIN QUERY PLAN for `byIds` is asserted in internal-import-csaf.tcs-138.test.ts (SEARCH using the primary key).
+- Retention: no new table and no new growing table (vendor_cisco_docs already has its rule in docs/RETENTION.md).
+- Dedup before spend: no metered call. The ledger (doc_id, state) stops a refetch of an ok document.
+- Scalable tests: every test fakes cisco.com and GitHub; 0 real network calls (fetch spy refuses and counts, the same pattern as vendor-run-report.tcs-138).
+- No secret: the workflow uses the existing `TOCSIN_IMPORT_TOKEN` secret; no new env var.
+- UI rules (sortable headers, drill-down, cards): no UI in this slice.
+- build-discipline: per-ticket test files; no backgrounded checks; one heavy check at a time.
+
+## Performance
+
+Reads per `/documents` request: 1 sources PK read (config), 1 `byIds` read, then per document the existing `resolveProducts` read and the upserts (about 5 statements per advisory, capped by `max_writes_per_tick` 200). Statement count stays under the 1,000 D1 per invocation limit. No read runs in parallel because each depends on the last. The final import batch adds 1 UPDATE statement. The cron import-mode run adds 1 PK read and removes the index fetch. No screen and no loading skeleton (no UI). Rows in 12 months: vendor_cisco_docs under 10,000; product_catalog under 200; sources about 20.
 
 ## ASSUMPTIONS
 
-- Slicing: the ticket is one hotfix, but 3 of its 4 scope items need files that the live TCS-129 build owns and that are not on main. I assumed C0 = coverage honesty plus vendor run reporting, and C1 = history import, Cisco, the launch-check rule and the post-deploy probe. Other reading: build all 4 now; that build overlaps TCS-129 on 8 files and is deferred.
-- Store: I assumed 2 columns on `product_catalog` (the ticket's own example). Other reading: one `backfill` row per product, which mixes product ids into the OSV backfill paths.
-- Complete rule: I assumed a product is complete only when `history_complete = 1` and the cvelist delta has `coverage_since`. Other reading: `history_complete` alone.
-- `since` for a product with no history: I assumed the cvelist delta start (what Tocsin holds). Other reading: null.
-- /v1/status shape: I assumed a new key `product_coverage`, not new rows in `coverage`. The existing `coverage` list is pinned as "one per OSV ecosystem and runtime" by tests and launch-check, and TCS-129 adds a `products` key. Other reading: add `product` rows to `coverage`.
-- HTML /status: I assumed no change. Other reading: a product coverage table on /status.
-- Every product starts with `history_complete = 0`, including the 3 appliance vendors, because their cursors also start on 2026-12-15. After deploy, every product check with no finding answers `partial_coverage` and the CLI exits 3. That is the honest state the ticket asks for.
-- Empty index: I assumed an index that answers 200 but parses to 0 entries is "could not read its index", so `failed`. The 3 real vendor indexes are never empty. Other reading: `ok` with a warning.
-- Run summary storage: I assumed `last_index_at` and `last_index_entries` columns on `sources` plus `result.summary` (in the log, and in `last_error` on a failed run). Other reading: a new column for the full summary text of every run.
-- MCP: I assumed no code change; the tools already call a skipped item not clean. Other reading: add a `reason` to each unresolved item, which changes the TCS-125 MCP test.
-- The note on #129 ("the history part moved here") belongs to C1, when the history work actually moves.
-
-```pr-body-requires
-## ASSUMPTIONS <- plan ASSUMPTIONS section
-TEST-CHANGE: tests/check/product.tcs-124.test.ts <- Tests that must change
-TEST-CHANGE: tests/routes/status-live.tcs-111.test.ts <- Tests that must change
-Refs #138 <- SLICE C0 of #138 (D67)
-markProductHistoryComplete <- D27: no production caller until C1
-```
+- "A product's import finished" = the final batch of a full CVE List pass that started after the product was in the catalog. Other reading: a per-product import run; the CVE List zip is not split by product, so that would mean one pass per product.
+- GitHub Actions egress reaches cisco.com. Proof is from this box only (HTTP 200, plain UA). If Actions gets 403 too, the Cisco row reads `failed` after 48 h and the documented fallback is `enabled = 0` (an operator step, in the PR body). Other reading: disable the row now; that drops Cisco with no attempt.
+- The Cisco cron row stays enabled in import mode, so `/v1/status` still shows it and its state is honest. Other reading: disable the row and add an external-feed flag to the registry; that changes the registry for all sources.
+- The 48 h launch-check rule uses `last_index_at` (a read with at least 1 entry), because C0 made a 0-entry read a failure that does not write it. Other reading: count consecutive 0-entry runs; that needs a new store.
+- `PRODUCT_CHECK` stays an operator variable. This slice does not turn it on.
 
 ## System invariants
 
-(a) Cross-run state: `product_catalog.history_complete` / `coverage_since` (natural key: product id, the primary key) and `sources.last_index_at` / `last_index_entries` (natural key: source id). No config_json, no KV. Nothing prunes these rows.
-(b) Side effects: the only external side effect is the vendor index fetch. Success (2xx and at least 1 entry): `last_index_at` and `last_index_entries` written, then the ledger work as today, then `ok` or `failed` by record errors. Failure (non-2xx, network error, 0 entries): nothing written to `last_index_*`, the run throws, the registry writes `failed` and `last_error`. "Recorded as read without a read" cannot happen, because the UPDATE runs only after the entries are in memory.
-(c) Negative list for the coverage decision (must NOT mark a product complete): a product with `history_complete = 0` and an affected finding; a product with `history_complete = 1` while cvelist `coverage_since` is null; product B when only product A was imported; the namespace-wide `backfill` row `product` with `done_at` set (TCS-129 writes it; it must not make any product complete). Must NOT mark a vendor run ok: an index answer 200 with an HTML body; an empty RSS channel; a 403. The tests include each of these.
-(d) Neighbours: the cvelist cron keeps writing `sources.coverage_since` once (unchanged). The TCS-129 import route writes the `backfill` `product` row; C0 ignores that row for coverage, and C1 makes the route call `markProductHistoryComplete`. The dependency match pass and webhook enqueue do not read coverage, so deliveries do not change. The registry status write (`MARK_OK` / `MARK_FAILED`) is unchanged; the vendor UPDATE touches only the 2 new columns, so it never races `last_ok_at` or `last_error`. launch-check today does not read the new fields; `cov-count` filters `imported != null`, so `product_coverage` (a separate key) cannot change it.
+(a) Cross-run state: the per-product flag is `product_catalog.history_complete` (PK id). The Cisco cursor and index read are on the `sources` row (PK id). Document dedup is the `vendor_cisco_docs` ledger (PK doc_id). No config JSON is pruned against a capped query.
+(b) Side effects: the route writes the ledger row state after the advisory upserts of that document, so `ok` without a write is impossible. The product mark runs after the backfill row write of the final batch. The script never sends a document the server did not list in `due`. Not configured (no token): 401, nothing written.
+(c) Negative list for the product mark: a disabled product; a product added mid-pass; a non-final batch; a replay of an old batch with `final` false. For the import-mode cron: a stale or null `last_index_at` never reads ok. For the route: a Workers-fed source (Fortinet, Palo Alto) answers 409.
+(d) Neighbors: the cron registry still runs vendor-cisco every tick (1 PK read now, no fetch). The Actions job and the cron never write the same row at once in a way that matters: the cron in import mode writes only the registry status columns, the route writes `last_index_at`, the cursor and the ledger. backfill-product.yml and import-cisco.yml use different concurrency groups and different routes. launch-check `vendor-age` is unchanged.
 
 ## Requirements coverage
 
 | Ticket words | Task | File | Test |
 |---|---|---|---|
-| "coverage for the product namespace is per product, and a product reads complete: false until its history is imported" | T1, T2, T3 | migrations/0046_product_history_coverage.sql, src/check/coverage.ts, src/check/run.ts | tests/check/product-coverage.tcs-138.test.ts case 1 |
-| "a row per product ... history_complete, coverage_since" | T1, T2 | migrations/0046_product_history_coverage.sql, src/check/product.ts | tests/check/product-coverage.tcs-138.test.ts case 2 |
-| "/v1/check, /v1/status, the CLI, the MCP tools and the stack routes use it" | T3, T4, T5 | src/check/run.ts, src/site/data.ts, packages/cli/src/check.ts | tests/check/product-coverage.tcs-138.test.ts case 4 (stack route), tests/routes/status-product-coverage.tcs-138.test.ts, tests/cli/product-coverage.tcs-138.test.ts, tests/mcp/stack-check.tcs-138.test.ts |
-| "gives partial_coverage and CLI exit 3, never exit 0" (negative) | T3, T5 | src/check/run.ts, packages/cli/src/check.ts | tests/cli/product-coverage.tcs-138.test.ts cases 1 and 2 |
-| "Do not key this on one namespace-wide flag" (negative) | T3 | src/check/coverage.ts | tests/check/product-coverage.tcs-138.test.ts cases 3 and 5 |
-| "Set history_complete per product only when its import finished" | T2 now (writer); C1 wires the import route | src/check/product.ts | tests/check/product-coverage.tcs-138.test.ts case 2; C1 import route test |
-| "History for the catalog products: import the CVE List v5 history ... bounded batches, resumable, the 30-day age rule" | C1 (after TCS-129) | C1: the product import route and script | C1 test; tests/watch/stack-backfill.tcs-129.test.ts on the TCS-129 branch |
-| "Cisco: get the Cisco advisories without the Workers 403 ... Do not send a fake browser User-Agent" | C1; C0 adds no fetch header (negative) | C1: a Cisco Actions job; C0: src/ingest/csaf.ts unchanged headers | C1 test; tests/ingest/vendor-run-report.tcs-138.test.ts case 4 asserts the index request has no `user-agent` header set by Tocsin |
-| "the run summary states index entries read, documents fetched, advisories written" | T6 | src/ingest/csaf.ts | tests/ingest/vendor-run-report.tcs-138.test.ts case 2 |
-| "A run that could not read its index is failed, not ok" | T6 | src/ingest/csaf.ts | tests/ingest/vendor-run-report.tcs-138.test.ts cases 1 and 3 |
-| "launch-check fails when a vendor source has read 0 index entries for 48 hours" | T4, T6 (data on /v1/status); C1 (the script check) | src/site/data.ts, src/ingest/csaf.ts; C1: scripts/launch-check.sh | tests/routes/status-product-coverage.tcs-138.test.ts case 3; C1 launch test |
-| "importing 1,000 old product advisories makes 0 delivery rows for an existing stack list" | C1 / TCS-129 | C1 | tests/watch/stack-backfill.tcs-129.test.ts (TCS-129 branch) |
-| "After deploy and import: POST https://tocsin.sh/v1/check for nginx 1.20.0 returns at least 1 CVE ... before the import ... complete: false" | C0 delivers the "before the import" half; C1 the probe after import | src/check/coverage.ts | tests/check/product-coverage.tcs-138.test.ts case 1 (nginx 1.20.0); C1 post-deploy probe |
+| "Coverage honesty ... a product reads complete: false until its history is imported" | done in C0 (09ad823) | src/check/coverage.ts | tests/check/product-coverage.tcs-138.test.ts (on main) |
+| "Set history_complete per product only when its import finished" | T2 | src/routes/internal-import-product.ts, src/check/product.ts | tests/routes/import-product-history.tcs-138.test.ts cases 1 to 4 |
+| "the same product after its import returns complete: true" | T2 | src/routes/internal-import-product.ts | tests/routes/import-product-history.tcs-138.test.ts case 5 (POST /v1/check nginx after the final batch: complete true) |
+| "import the CVE List v5 history ... bounded batches, resumable, the 30-day age rule keeps it from sending alerts" | done in TCS-129 (8c5903f); T2 adds the mark | src/routes/internal-import-product.ts | tests/watch/stack-backfill.tcs-129.test.ts (Verify), import-product-history case 6 (0 delivery rows after the mark) |
+| "say so in a comment on #129" | T8 | (board comment) | gh issue view 129 grep |
+| "Cisco: get the Cisco advisories without the Workers 403 ... scheduled GitHub Actions job and post through the import route" | T1, T3, T4, T5 | migration 0049, src/ingest/csaf.ts, src/routes/internal-import-csaf.ts, scripts/backfill/csaf-import.mjs, .github/workflows/import-cisco.yml | tests/routes/internal-import-csaf.tcs-138.test.ts, tests/ingest/vendor-cisco-import.tcs-138.test.ts |
+| NEGATIVE "Do not send a fake browser User-Agent" | T5 | scripts/backfill/csaf-import.mjs | internal-import-csaf.tcs-138 case: every vendor request has `user-agent` starting `tocsin-import` and no `Mozilla` |
+| NEGATIVE (Workers no longer fetches cisco.com) | T3 | src/ingest/csaf.ts | vendor-cisco-import.tcs-138 case: import-mode run makes 0 fetch calls |
+| "If neither works, disable the source row ... say so in the PR body" | T7 (documented fallback) | docs/INFRASTRUCTURE.md | grep check (T7 VALIDATE) |
+| "A run that could not read its index is failed, not ok" | done in C0; T3 for the import mode | src/ingest/csaf.ts | tests/ingest/vendor-run-report.tcs-138.test.ts (main); vendor-cisco-import.tcs-138 stale/null cases |
+| "the run summary states index entries read, documents fetched, advisories written" | done in C0; T3 summary in import mode; T4 route answer | src/ingest/csaf.ts, src/routes/internal-import-csaf.ts | vendor-cisco-import.tcs-138 summary case; internal-import-csaf.tcs-138 answer fields |
+| "launch-check fails when a vendor source has read 0 index entries for 48 hours" | T6 | scripts/launch-check.sh | tests/launch/launch-vendor-index.tcs-138.test.ts |
+| "packages/cli test: tocsin check and tocsin stack check exit 3" | done in C0 | packages/cli/src/check.ts | tests/cli/product-coverage.tcs-138.test.ts (main) |
+| "After deploy and import: POST https://tocsin.sh/v1/check for nginx 1.20.0 returns at least 1 CVE with a fixed version" | post-deploy probe | — | QA screens below; launch-check `stack-smoke` |
 
 ## Acceptance tests
 
-`tests/check/product-coverage.tcs-138.test.ts` (vitest, `--project api`, through `exports.default.fetch` POST /v1/check, IPs 192.0.2.138 to .143):
-1. nginx 1.20.0, `f5:nginx` with `history_complete = 0`, no nginx advisory seeded: `affected` is `[]`; `skipped` holds 1 item with reason `partial_coverage` and dependency name `f5:nginx`; the coverage entry with `product: "f5:nginx"` has `complete: false` and `since` equal to the cvelist `coverage_since`.
-2. The same product after `markProductHistoryComplete(db, "f5:nginx", "1999-01-01T00:00:00Z")`: the entry has `complete: true`, `since` `1999-01-01T00:00:00Z`; `skipped` has no `partial_coverage`.
-3. nginx and postgres in one check, only `f5:nginx` marked complete: the `f5:nginx` entry is complete and has no skip; the `postgresql:postgresql` entry is `complete: false` with 1 `partial_coverage` skip.
-4. The stack upload route (`POST /v1/watchlists/:id/stack` with a fixture key) for an unmarked product answers the same `partial_coverage` skip and `complete: false` entry.
-5. A `backfill` row `product` with `done_at` set does not make an unmarked product complete.
-6. A product with a seeded affected advisory and no history: it is in `affected`, and its coverage entry is still `complete: false`.
-Each case restores the flag it set (seeded rows use unique TCS-138 ids, and each case marks its own product or resets it in `afterEach`).
+- `tests/routes/import-product-history.tcs-138.test.ts` (api project, the real worker):
+  1. A pass `start: true` then `final: true` sets `history_complete = 1` and `coverage_since` = the backfill row's coverage_since on every enabled product with `added_at` before the start; the answer has `products_marked` = that count.
+  2. A non-final batch marks nothing.
+  3. A disabled product stays 0; a product whose `added_at` is after `started_at` stays 0 (the other products are marked: one incomplete product does not hold back another).
+  4. A replayed final batch changes 0 rows and keeps the first `coverage_since`.
+  5. After the pass, `POST /v1/check` nginx 1.20.0 (fixture CVE-2021-23017) answers coverage `{ ecosystem: "product", product: "f5:nginx", complete: true }` and no `partial_coverage` skip; before the final batch it answers `complete: false`.
+  6. After the mark, an existing stack list has 0 delivery rows (age rule).
+- `tests/ingest/vendor-cisco-import.tcs-138.test.ts` (api): vendor-cisco with `fetch: "import"` through `runIngesters`: `last_index_at` null → `failed`, message names "fed by the import job"; 49 h old → `failed`; 1 h old → `ok`, summary has `fetch=import` and `index_entries`; 0 fetch calls in all 3. Fortinet with no `fetch` key still fetches its index (1 call).
+- `tests/routes/internal-import-csaf.tcs-138.test.ts` (api): 401 without token; 404 for `osv`; 409 for vendor-fortinet (Workers-fed); 422 for an index of 0 entries with no write; index POST of `tests/fixtures/vendor-cisco/changes.csv` stores `last_index_at`, enqueues entries after the cursor, moves the cursor; GET lists them in `due`; documents POST of the fixture CSAF writes product advisories with source `vendor-cisco`, marks the row `ok`; a second POST writes 0 (`unchanged`); an unknown doc_id is `unknown` with no write; an `error` item marks `failed` with `next_check_at`; over `max_docs_per_tick` items answers 413. EXPLAIN QUERY PLAN of `byIds` shows the primary key. Script core `runCsafImport` against the worker with a faked vendor fetch: 2 runs, the second writes 0; every vendor request has the `tocsin-import` UA and no `Mozilla`; an index 403 ends with an error and no write. Workflow YAML: schedule present, `TOCSIN_IMPORT_TOKEN` as `IMPORT_TOKEN`, runs `scripts/backfill/csaf-import.mjs --source vendor-cisco`.
+- `tests/launch/launch-vendor-index.tcs-138.test.ts` (launch project, Miniflare worker, `PRODUCT_CHECK=1`): `vendor-index` FAILs naming vendor-cisco when its `last_index_at` is null; FAILs on 49 h old; ok when every vendor source read its index 1 h ago; cvelist with no index read is not named by this check.
 
-`tests/ingest/vendor-run-report.tcs-138.test.ts` (fake fetch of TCS-128, 0 real calls):
-1. Index URL answers 403: the run through `runIngesters` records `last_error` with `HTTP 403`, `last_ok_at` unchanged, `last_index_at` null.
-2. Index with 2 entries, both older than the cursor: status `ok`; `result.summary` contains `index_entries=2` and `new_entries=0`; `sources.last_index_entries` is 2 and `last_index_at` is the run time.
-3. Index answers 200 with a body that parses to 0 entries (an empty Fortinet RSS channel, and an HTML page for Cisco): status `failed`, `last_error` contains `index read 0 entries`, `last_index_at` unchanged.
-4. Index with 1 new entry and its document: `summary` has `documents_fetched=1` and `advisories_written` equal to the written rows; the index request carries no `user-agent` header set by Tocsin.
-
-`tests/routes/status-product-coverage.tcs-138.test.ts` (GET /v1/status):
-1. `product_coverage` has one entry per enabled catalog product, sorted by id; an unmarked product is `complete: false`; a marked one is `complete: true`.
-2. A disabled product is not listed.
-3. Each vendor source in `sources` has `last_index_at` and `last_index_entries` properties.
-4. EXPLAIN QUERY PLAN of `PRODUCT_COVERAGE_SQL` reads only `product_catalog`.
-
-`tests/cli/product-coverage.tcs-138.test.ts` (fake io and fake API answers of tests/cli/helpers.tcs-13.ts):
-1. `tocsin check` with an answer of 0 affected, 1 `partial_coverage` skip and a `product` coverage entry `complete: false`: exit 3; the coverage line names `f5:nginx` partial.
-2. `tocsin stack check` with the same answer: exit 3.
-3. 2 product entries (one complete, one not) stay 2 entries in `--json` output.
-
-`tests/mcp/stack-check.tcs-138.test.ts`: the `stackCheck` tool with an answer of 0 affected and 1 `partial_coverage` skip says "Not clean" and lists the product as not checked.
-
-Changed tests: `tests/check/product.tcs-124.test.ts` (the coverage entry for `postgresql:postgresql` is `complete: false` until marked) and `tests/routes/status-live.tcs-111.test.ts` (base `2 + ledgers + 4`).
-
-Suites at regression risk: tests/routes/check-plan.tcs-124.test.ts, tests/routes/status-coverage.tcs-32.test.ts, tests/routes/status-ledger.tcs-50.test.ts, tests/routes/coverage-hold.tcs-109.test.ts, tests/routes/pending-release.tcs-113.test.ts, tests/check/appliance-check.tcs-128.test.ts, tests/ingest/csaf.tcs-128.test.ts, tests/ingest/vendor-*.tcs-128.test.ts, tests/cli/check-coverage.tcs-32.test.ts, tests/cli/stack.tcs-125.test.ts, tests/mcp/stack-check.tcs-125.test.ts, tests/watch/stack.tcs-125.test.ts, tests/worker/migrations.tcs-1.test.ts, tests/docs/*.
+Regression risk suites: the vendor tcs-128 tests, vendor-run-report.tcs-138, internal-import-product.tcs-129, stack-backfill.tcs-129, launch-check.tcs-129, migrations.tcs-1, product-coverage.tcs-138, status-product-coverage.tcs-138.
 
 ## QA screens
 
-- `POST https://tocsin.sh/v1/check` with nginx 1.20.0: expect `partial_coverage` and `complete: false` for `f5:nginx` (no browser; curl).
-- `GET https://tocsin.sh/v1/status`: expect `product_coverage` with 20+ products at `complete: false`, and `last_index_at` / `last_index_entries` on the 3 vendor sources after one tick.
-- No browser screen changes.
+- Post-deploy, not a browser flow: `curl -s https://tocsin.sh/v1/status | jq '.sources[] | select(.id=="vendor-cisco")'` after the first Actions run: `last_index_at` set, `last_error` null.
+- After the operator reruns backfill-product.yml: `curl -s -X POST https://tocsin.sh/v1/check -H 'content-type: application/json' -d '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.20.0"}]}'` lists at least 1 CVE with a fixed version and coverage `complete: true` for f5:nginx. Before that rerun, the same call answers `complete: false`.
+- `https://tocsin.sh/status` (site): the vendor rows read correctly. No UI change in this slice.
+
+```pr-body-requires
+## ASSUMPTIONS <- plan ASSUMPTIONS section
+TEST-CHANGE: <- Tests that must change
+Refs #138 <- the PR closes the last slice; use "Closes #138" only if every requirement row above is delivered
+backfill-product.yml <- Edge cases: operator rerun after deploy
+enabled = 0 <- T7: the Cisco fallback in the PR body
+```
 
 ## Design collision check (BH-5791)
 
-Checked 12 listed and 0 derived symbols against main 8a9cf81a0bac..8a9cf81a0bac and 1 open PRs.
-- `POST /v1/check` (function, listed): PR #141 00302543fb3c, (text match). Resolution: combine.
-- `GET /v1/status` (function, listed): PR #141 00302543fb3c, (text match). Resolution: combine.
+Checked 13 listed and 0 derived symbols against main 4b842828e85f..4b842828e85f and 1 open PRs.
+- `none`: no checked symbol changed after the base.
 
 ## Size
-
-FILES: 7
-LINES: 170
-DIFF_KB: 45
+FILES: 10
+LINES: 520
+DIFF_KB: 60
 
 KIND: bug
 SIZE: M
