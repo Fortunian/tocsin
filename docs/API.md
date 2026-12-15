@@ -234,13 +234,17 @@ From a server, `npx tocsin stack detect` runs `nginx -v`, `postgres --version`, 
 A watch list can mail its alerts instead of a POST. Email alerts are free.
 
 - Set it with `PATCH /v1/watchlists/{id}` and `{"delivery": "email"}`, or on create with `"delivery": "email"`. `npx tocsin watch --email` does this for the default list.
+- A list starts mail at the feed head. On create with `email`, on a `PATCH` to `email`, and on a `PATCH` back to `email` after an unsubscribe, the list cursor moves to the newest feed cursor. Older advisories are not mailed; read them with `GET /v1/events`. Pending rows from an earlier mode become `skipped` with `last_error` `delivery_changed`. A `PATCH` from `email` to `email` changes nothing.
 - The recipient is always the confirmed email of the API key that owns the list. No other address is accepted.
 - After each cron tick, all due matches of one list go in ONE plain-text mail. The subject gives the count and the worst severity. Each advisory has one block: product or package, your version, fixed version, severity, exploited, source link.
 - Each (list, advisory) pair is mailed at most once. A failed send goes back to pending and is retried on the webhook backoff (1 minute, 5 minutes, 30 minutes, 2 hours, 12 hours); after the last step the row is `failed`.
-- One key gets at most 20 alert mails per UTC day (the settings row `mail.alerts_per_key_per_day`). Alert mails also count against the shared `mail.daily_send_cap` of `POST /v1/keys`. A capped mail waits for the next UTC day; nothing is lost.
+- One mailbox gets at most 20 alert mails per UTC day (the settings row `mail.alerts_per_key_per_day`). Plus-aliases count as one mailbox: `ann+ci@example.com` and `ann@example.com` share the cap. All alert mails together get at most 400 per UTC day (`mail.alerts_daily_cap`), below the shared `mail.daily_send_cap`, so key-confirmation mail of `POST /v1/keys` keeps a reserve. A capped mail waits for the next UTC day; nothing is lost.
+- A provider answer of 429 or 5xx does not use an attempt. The mail pass stops, and the rows wait 5 minutes (`mail.provider_retry_seconds`). Sends are paced at one per 500 ms (`mail.send_interval_ms`). Each mail carries an idempotency key, so the provider drops a repeat of a mail it already accepted.
+- When a row ends `failed`, `GET /v1/status` shows the warning in `mail.last_warning` with its time in `mail.last_warning_at`.
 - One mail holds at most 100 advisories (`mail.alerts_max_items`); the rest follow in the next tick's mail. One tick mails at most 200 lists (`mail.alerts_lists_per_tick`).
 - `webhooks.enqueue_max_lists` applies per mode: one enqueue run reads up to that many webhook lists, then up to that many email lists.
-- Every alert mail has an unsubscribe link. `GET /v1/unsubscribe?token=...` shows a confirm page and writes nothing. Its button POSTs to `/v1/unsubscribe` and sets the list to `poll`.
+- Every alert mail has an unsubscribe link. `GET /v1/unsubscribe?token=...` shows a confirm page and writes nothing. Its button POSTs to `/v1/unsubscribe` and sets the list to `poll`. The signed token is the authority, so a POST with `Origin: null` is accepted; a POST from another site's origin answers 403.
+- Every alert mail also has the `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` headers (RFC 8058). The mail client's one-click unsubscribe POSTs to the same signed URL and sets the list to `poll`.
 
 ## Webhook delivery
 

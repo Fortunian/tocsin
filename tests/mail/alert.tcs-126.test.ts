@@ -4,6 +4,8 @@ import type { Env } from "../../src/env";
 import { getSettingIntList } from "../../src/lib/settings";
 import { ALERT_CLAIM_SQL, sendAlertEmails } from "../../src/mail/alerts";
 import { readFakeOutbox } from "../../src/mail/fake";
+import { mailboxOf } from "../../src/mail/mailbox";
+import { sha256Hex } from "../../src/middleware/auth";
 import { MailSendError, type Mailer } from "../../src/mail/send";
 import { loadUnsubscribeKey, verifyUnsubscribeToken } from "../../src/mail/unsubscribe-token";
 import { FALLBACK_BACKOFF_SECONDS } from "../../src/queue/run";
@@ -162,43 +164,48 @@ describe("cap: alert send windows", () => {
   }
   function windows() {
     const tag = uid("cap");
-    return { key: `alert:${tag}:2026-12-15`, day: `day:${tag}` };
+    return { box: `alertbox:${tag}:2026-12-15`, alertDay: `alertday:${tag}`, day: `day:${tag}` };
   }
   const now = "2026-12-15T10:00:00.000Z";
 
-  it("cap: reserve moves both windows by 1, and refund gives both back", async () => {
+  it("cap: reserve moves the three windows by 1, and refund gives them back", async () => {
     const w = windows();
     const { reserveAlertSend, refundAlertSend } = await import("../../src/mail/send-caps");
-    expect(await reserveAlertSend(env.DB, w, { key: 20, day: 100 }, now)).toEqual({ reserved: true });
-    expect([await count(w.key), await count(w.day)]).toEqual([1, 1]);
+    expect(await reserveAlertSend(env.DB, w, { box: 20, alertDay: 80, day: 100 }, now)).toEqual({ reserved: true });
+    expect([await count(w.box), await count(w.alertDay), await count(w.day)]).toEqual([1, 1, 1]);
     await refundAlertSend(env.DB, w);
-    expect([await count(w.key), await count(w.day)]).toEqual([0, 0]);
+    expect([await count(w.box), await count(w.alertDay), await count(w.day)]).toEqual([0, 0, 0]);
   });
 
-  it("cap: the per-key cap refuses the next send, and the day window does not move", async () => {
+  it("cap: the per-mailbox cap refuses the next send, and the day windows do not move", async () => {
     const w = windows();
     const { reserveAlertSend } = await import("../../src/mail/send-caps");
-    for (let i = 0; i < 2; i++) expect((await reserveAlertSend(env.DB, w, { key: 2, day: 100 }, now)).reserved).toBe(true);
-    expect(await reserveAlertSend(env.DB, w, { key: 2, day: 100 }, now)).toEqual({ reserved: false, keyFull: true, dayFull: false });
-    expect([await count(w.key), await count(w.day)]).toEqual([2, 2]);
+    for (let i = 0; i < 2; i++) expect((await reserveAlertSend(env.DB, w, { box: 2, alertDay: 80, day: 100 }, now)).reserved).toBe(true);
+    expect(await reserveAlertSend(env.DB, w, { box: 2, alertDay: 80, day: 100 }, now)).toEqual({ reserved: false, cap: "mailbox" });
+    expect([await count(w.box), await count(w.alertDay), await count(w.day)]).toEqual([2, 2, 2]);
   });
 
-  it("cap: the day cap refuses the send, and the key window does not move", async () => {
+  it("cap: the day cap refuses the send, and the mailbox window does not move", async () => {
     const w = windows();
     const { reserveAlertSend } = await import("../../src/mail/send-caps");
     await env.DB.prepare("INSERT INTO send_counters (window_key, n, created_at) VALUES (?, 5, ?)").bind(w.day, now).run();
-    expect(await reserveAlertSend(env.DB, w, { key: 20, day: 5 }, now)).toEqual({ reserved: false, keyFull: false, dayFull: true });
-    expect(await count(w.key)).toBe(0);
+    expect(await reserveAlertSend(env.DB, w, { box: 20, alertDay: 4, day: 5 }, now)).toEqual({ reserved: false, cap: "day" });
+    expect(await count(w.box)).toBe(0);
   });
 
-  it("cap: 10 parallel reserves on a key cap of 3 give exactly 3 slots", async () => {
+  it("cap: 10 parallel reserves on a mailbox cap of 3 give exactly 3 slots", async () => {
     const w = windows();
     const { reserveAlertSend } = await import("../../src/mail/send-caps");
-    const rs = await Promise.all(Array.from({ length: 10 }, () => reserveAlertSend(env.DB, w, { key: 3, day: 100 }, now)));
+    const rs = await Promise.all(Array.from({ length: 10 }, () => reserveAlertSend(env.DB, w, { box: 3, alertDay: 80, day: 100 }, now)));
     expect(rs.filter((r) => r.reserved).length).toBe(3);
-    expect(await count(w.key)).toBe(3);
+    expect(await count(w.box)).toBe(3);
   });
 });
+
+// TCS-139: the per-mailbox alert window of an address on a UTC day.
+async function boxWindow(email: string, day: string): Promise<string> {
+  return `alertbox:${await sha256Hex(mailboxOf(email))}:${day}`;
+}
 
 async function counter(windowKey: string): Promise<number | null> {
   const r = await env.DB.prepare("SELECT n FROM send_counters WHERE window_key = ?").bind(windowKey).first<{ n: number }>();
@@ -222,11 +229,14 @@ async function rowsOf(list: string): Promise<Array<{ status: string; next_at: st
 
 const outbox = (to: string) => readFakeOutbox(env.CURSORS, to);
 
+// TCS-139 TEST-CHANGE: a rejected send (422), not a 500. A provider 5xx no
+// longer uses an attempt (item 5; pinned in tests/mail/alert-once.tcs-139.test.ts),
+// so the retry cases here keep pinning the backoff and 'failed' path with a 4xx.
 class FailingMailer implements Mailer {
   calls = 0;
   async send(): Promise<void> {
     this.calls += 1;
-    throw new MailSendError(500, "test failure");
+    throw new MailSendError(422, "test failure");
   }
 }
 
@@ -331,13 +341,15 @@ describe("send: sendAlertEmails", () => {
     await insertDelivery({ watchlist_id: list, advisory_id: adv.id, cursor: adv.cursor, status: "pending", next_at: new Date(now.getTime() - 1000).toISOString() });
     const failing = new FailingMailer();
 
-    await sendAlertEmails(env as unknown as Env, now, { mailer: failing });
+    // TCS-139: the pass clock moves with wall time per list; pin it to `now`
+    // so the exact retry time below is not off by the ms the pass took.
+    await sendAlertEmails(env as unknown as Env, now, { mailer: failing, clock: () => now });
 
     expect(failing.calls).toBeGreaterThanOrEqual(1);
     const retryAt = new Date(now.getTime() + backoff[0] * 1000).toISOString();
     expect(await rowsOf(list)).toEqual([{ status: "pending", next_at: retryAt, last_error: "mail_send", attempt: 1 }]);
     // The reserve was refunded: the mail did not go out.
-    expect(await counter(`alert:${key.id}:${day}`)).toBe(0);
+    expect(await counter(await boxWindow(key.email, day))).toBe(0);
     expect(await outbox(key.email)).toHaveLength(0);
 
     // Not due yet: nothing is sent.
@@ -347,7 +359,7 @@ describe("send: sendAlertEmails", () => {
     await sendAlertEmails(env as unknown as Env, new Date(now.getTime() + (backoff[0] + 1) * 1000));
     expect(await outbox(key.email)).toHaveLength(1);
     expect((await rowsOf(list))[0]).toMatchObject({ status: "delivered", attempt: 2, last_error: null });
-    expect(await counter(`alert:${key.id}:${day}`)).toBe(1);
+    expect(await counter(await boxWindow(key.email, day))).toBe(1);
 
     await sendAlertEmails(env as unknown as Env, new Date(now.getTime() + (backoff[0] + 120) * 1000));
     expect(await outbox(key.email)).toHaveLength(1);
@@ -409,7 +421,7 @@ describe("send: sendAlertEmails", () => {
     expect(await rowsOf(list)).toEqual([{ status: "pending", next_at: due, last_error: null, attempt: 0 }]);
   });
 
-  it("cap: through sendAlertEmails, a key at its daily cap gets no mail and its rows wait with mail_cap_key", async () => {
+  it("cap: through sendAlertEmails, a mailbox at its daily cap gets no mail and its rows wait with mail_cap_mailbox", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const now = new Date();
     const day = now.toISOString().slice(0, 10);
@@ -417,11 +429,11 @@ describe("send: sendAlertEmails", () => {
     const list = await seedEmailList(key.id);
     const adv = await seedAdvisory({ component: uid("comp126") });
     await insertDelivery({ watchlist_id: list, advisory_id: adv.id, cursor: adv.cursor, status: "pending", next_at: new Date(now.getTime() - 1000).toISOString() });
-    await setCounter(`alert:${key.id}:${day}`, 20);
+    await setCounter(await boxWindow(key.email, day), 20);
 
     await sendAlertEmails(env as unknown as Env, now);
 
     expect(await outbox(key.email)).toHaveLength(0);
-    expect((await rowsOf(list))[0]).toMatchObject({ status: "pending", last_error: "mail_cap_key", attempt: 0 });
+    expect((await rowsOf(list))[0]).toMatchObject({ status: "pending", last_error: "mail_cap_mailbox", attempt: 0 });
   });
 });
