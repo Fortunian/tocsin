@@ -28,6 +28,7 @@ const MIGRATIONS = Object.keys(import.meta.glob("./migrations.d/*.txt", { query:
 // TCS-111: migration 0036 adds the live count columns of backfill.
 // TCS-130: migration 0038 adds osv_id_checks and 2 more live count columns.
 // TCS-126: migration 0037 adds the email delivery index and 5 mail.alerts settings rows.
+// TCS-128: migration 0040 seeds the 3 vendor-* CSAF knobs.
 // TCS-124: migration 0039 seeds the cvelist delta cursor and write cap.
 // TCS-38: migration 0024 writes the osv ecosystems list.
 // TCS-116: migration 0035 adds the osv refetch_ids list.
@@ -70,7 +71,7 @@ async function seedAdvisories(prefix: string, count: number, cursorBase: number)
 }
 
 describe("migrations on a fresh local D1", () => {
-  it("applies 0001..0039", async () => {
+  it("applies 0001..0040", async () => {
     const { results } = await env.DB.prepare("SELECT name FROM d1_migrations ORDER BY id").all<{ name: string }>();
     expect(results.map((r) => r.name)).toEqual(MIGRATIONS);
   });

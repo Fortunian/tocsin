@@ -15,6 +15,9 @@ import { nvd } from "./nvd";
 import { osv } from "./osv";
 import { phpRuntime } from "./php-runtime";
 import { pythonRuntime } from "./python-runtime";
+import { vendorCisco } from "./vendor-cisco";
+import { vendorFortinet } from "./vendor-fortinet";
+import { vendorPaloalto } from "./vendor-paloalto";
 import type { Ingester, RunResult } from "./types";
 
 export const defaultRegistry: Record<string, Ingester> = {
@@ -29,6 +32,9 @@ export const defaultRegistry: Record<string, Ingester> = {
   "deno-runtime": denoRuntime,
   "bun-runtime": bunRuntime,
   cvelist,
+  "vendor-fortinet": vendorFortinet,
+  "vendor-cisco": vendorCisco,
+  "vendor-paloalto": vendorPaloalto,
 };
 
 // sources is a fixed set of rows (docs/RETENTION.md); this scan is bounded.

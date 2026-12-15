@@ -1,5 +1,5 @@
 // vendor-paloalto (TCS-128): Palo Alto Networks security advisories as CSAF 2.0.
-// Not in defaultRegistry until its sources row exists (migration 0040).
+// Registered in defaultRegistry; sources row and ledger table: migration 0040.
 import { csafIngester } from "./csaf";
 
 // Code fallback for sources.config_json.index_url of the vendor-paloalto row.

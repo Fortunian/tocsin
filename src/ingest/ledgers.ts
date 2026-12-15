@@ -4,6 +4,9 @@
 export const LEDGER_TABLES: Record<string, string> = {
   "python-runtime": "python_runtime_records",
   "node-runtime": "node_runtime_posts",
+  "vendor-fortinet": "vendor_fortinet_docs",
+  "vendor-cisco": "vendor_cisco_docs",
+  "vendor-paloalto": "vendor_paloalto_docs",
 };
 
 export interface LedgerCounts {
