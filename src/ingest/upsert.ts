@@ -34,7 +34,10 @@ export const UPSERT_SQL = {
   nextCursor: NEXT_CURSOR,
   update: `UPDATE advisories SET cve_primary = ?, ecosystem = ?, component = ?, severity_label = ?, severity_score = ?, exploited = ?, epss = ?, published_at = ?, modified_at = ?, doc_json = ?, cursor = ${NEXT_CURSOR} WHERE id = ?`,
   insert: `INSERT INTO advisories (cve_primary, ecosystem, component, severity_label, severity_score, exploited, epss, published_at, modified_at, doc_json, id, cursor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_CURSOR})`,
-  insertSource: "INSERT INTO advisory_sources (source, source_id, advisory_id) VALUES (?, ?, ?)",
+  insertSource: "INSERT INTO advisory_sources (source, source_id, advisory_id, ranges_json) VALUES (?, ?, ?, ?)",
+  // idx_advisory_sources_advisory_id: the source rows of one advisory (a handful).
+  sourcesOf: "SELECT source, source_id, ranges_json FROM advisory_sources WHERE advisory_id = ?",
+  setRanges: "UPDATE advisory_sources SET ranges_json = ? WHERE source = ? AND source_id = ?",
   // One row per CVE id of the advisory (migration 0010). A merge only adds CVE ids.
   insertCve: "INSERT OR IGNORE INTO advisory_cves (cve, advisory_id) VALUES (?, ?)",
 } as const;
@@ -81,17 +84,51 @@ export function appendSource(sources: AdvisorySource[], entry: AdvisorySource): 
 // score (an NVD enrichment) is kept when the incoming doc has none.
 // TCS-128: a vendor-* source takes affected and fixed_versions over a
 // non-vendor creator; a vendor creator keeps them against later sources.
-function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey): Advisory {
+interface Ranges {
+  affected: Advisory["affected"];
+  fixed_versions: string[];
+}
+
+export interface SourceRow {
+  source: string;
+  source_id: string;
+  ranges_json: string | null;
+}
+
+const rangesOf = (r: SourceRow | undefined): Ranges | null => (r?.ranges_json ? (JSON.parse(r.ranges_json) as Ranges) : null);
+const sameKey = (r: SourceRow, k: { source: string; source_id: string }) => r.source === k.source && r.source_id === k.source_id;
+
+// TCS-129 r2: affected and fixed_versions are rebuilt on every write as the
+// owner's ranges plus the current ranges of every other nvd-cpe source. The
+// owner is a vendor-* source over a non-vendor creator (TCS-128), else the
+// creator. Each source's last ranges live on its advisory_sources row
+// (ranges_json), so a creator update keeps the NVD ranges and a narrowed NVD
+// range replaces the old one.
+function merge(stored: Advisory, incoming: AdvisoryInput, key: SourceKey, rows: SourceRow[]): Advisory {
   const creator = stored.sources[0];
   const fromCreator = creator !== undefined && creator.source === key.source && creator.source_id === key.source_id;
   const { id: _id, ...storedBase } = stored;
   const base: AdvisoryInput = fromCreator ? incoming : storedBase;
-  const vendorIncoming = !fromCreator && key.source.startsWith("vendor-") && !(creator?.source ?? "").startsWith("vendor-");
-  const ranges = vendorIncoming ? incoming : base;
-  // TCS-129: an nvd-cpe source adds its CPE ranges to another creator's ranges.
+  const incomingRanges: Ranges = { affected: incoming.affected, fixed_versions: incoming.fixed_versions };
+  const current = (r: SourceRow): Ranges | null => (sameKey(r, key) ? incomingRanges : rangesOf(r));
+  const creatorVendor = (creator?.source ?? "").startsWith("vendor-");
+  const all: SourceRow[] = rows.some((r) => sameKey(r, key)) ? rows : [...rows, { ...key, ranges_json: null }];
+  const vendorRow = creatorVendor ? undefined : all.filter((r) => r.source.startsWith("vendor-")).pop();
+  const ownerKey = vendorRow ?? creator;
+  const isOwner = (r: SourceRow) => ownerKey !== undefined && sameKey(r, ownerKey);
+  const nvd = all.filter((r) => r.source === "nvd-cpe" && !isOwner(r)).map(current).filter((x): x is Ranges => x !== null);
+  const ownerRow = all.find(isOwner);
+  let owner = ownerRow ? current(ownerRow) : null;
+  if (owner === null) {
+    // A row written before ranges_json: the stored doc minus the recorded nvd-cpe ranges.
+    const old = all.filter((r) => r.source === "nvd-cpe" && !isOwner(r)).map(rangesOf).filter((x): x is Ranges => x !== null);
+    const oldAff = new Set(old.flatMap((x) => x.affected.map(canonicalJson)));
+    const oldFix = new Set(old.flatMap((x) => x.fixed_versions));
+    owner = { affected: stored.affected.filter((x) => !oldAff.has(canonicalJson(x))), fixed_versions: stored.fixed_versions.filter((f) => !oldFix.has(f)) };
+  }
   const nvdCpeIncoming = !fromCreator && key.source === "nvd-cpe";
-  const affected = nvdCpeIncoming ? union(stored.affected, incoming.affected, canonicalJson) : ranges.affected;
-  const fixedVersions = nvdCpeIncoming ? union(stored.fixed_versions, incoming.fixed_versions, (f) => f).sort() : ranges.fixed_versions;
+  const affected = nvd.length > 0 ? union(owner.affected, nvd.flatMap((x) => x.affected), canonicalJson) : owner.affected;
+  const fixedVersions = nvd.length > 0 ? union(owner.fixed_versions, nvd.flatMap((x) => x.fixed_versions), (f) => f).sort() : owner.fixed_versions;
   return {
     ...base,
     affected,
@@ -132,6 +169,13 @@ function cveRows(db: D1Database, doc: Advisory): D1PreparedStatement[] {
   return doc.cve_ids.map((cve) => db.prepare(UPSERT_SQL.insertCve).bind(cve, doc.id));
 }
 
+const rangesJson = (doc: AdvisoryInput): string => canonicalJson({ affected: doc.affected, fixed_versions: doc.fixed_versions });
+
+async function sourceRows(db: D1Database, advisoryId: string): Promise<SourceRow[]> {
+  const { results } = await db.prepare(UPSERT_SQL.sourcesOf).bind(advisoryId).all<SourceRow>();
+  return results;
+}
+
 export async function upsertAdvisory(db: D1Database, doc: AdvisoryInput, key: SourceKey): Promise<UpsertOutcome> {
   const existing = await db
     .prepare(UPSERT_SQL.findByPair)
@@ -139,10 +183,20 @@ export async function upsertAdvisory(db: D1Database, doc: AdvisoryInput, key: So
     .first<{ advisory_id: string; doc_json: string }>();
 
   if (existing) {
-    const next = checked(merge(JSON.parse(existing.doc_json) as Advisory, doc, key));
+    const rows = await sourceRows(db, existing.advisory_id);
+    const next = checked(merge(JSON.parse(existing.doc_json) as Advisory, doc, key, rows));
     const json = canonicalJson(next);
-    if (json === existing.doc_json) return "unchanged";
-    await db.batch([db.prepare(UPSERT_SQL.update).bind(...columns(next), existing.advisory_id), ...cveRows(db, next)]);
+    const ranges = rangesJson(doc);
+    const own = rows.find((r) => sameKey(r, key));
+    if (json === existing.doc_json) {
+      if (own?.ranges_json !== ranges) await db.prepare(UPSERT_SQL.setRanges).bind(ranges, key.source, key.source_id).run();
+      return "unchanged";
+    }
+    await db.batch([
+      db.prepare(UPSERT_SQL.update).bind(...columns(next), existing.advisory_id),
+      db.prepare(UPSERT_SQL.setRanges).bind(ranges, key.source, key.source_id),
+      ...cveRows(db, next),
+    ]);
     return "updated";
   }
 
@@ -155,10 +209,11 @@ export async function upsertAdvisory(db: D1Database, doc: AdvisoryInput, key: So
       .bind(cvePrimary, key.source, doc.ecosystem, doc.component)
       .first<{ id: string; doc_json: string }>();
     if (match) {
-      const next = checked(merge(JSON.parse(match.doc_json) as Advisory, doc, key));
+      const rows = await sourceRows(db, match.id);
+      const next = checked(merge(JSON.parse(match.doc_json) as Advisory, doc, key, rows));
       await db.batch([
         db.prepare(UPSERT_SQL.update).bind(...columns(next), match.id),
-        db.prepare(UPSERT_SQL.insertSource).bind(key.source, key.source_id, match.id),
+        db.prepare(UPSERT_SQL.insertSource).bind(key.source, key.source_id, match.id, rangesJson(doc)),
         ...cveRows(db, next),
       ]);
       return "updated";
@@ -172,7 +227,7 @@ export async function upsertAdvisory(db: D1Database, doc: AdvisoryInput, key: So
   });
   await db.batch([
     db.prepare(UPSERT_SQL.insert).bind(...columns(fresh), fresh.id),
-    db.prepare(UPSERT_SQL.insertSource).bind(key.source, key.source_id, fresh.id),
+    db.prepare(UPSERT_SQL.insertSource).bind(key.source, key.source_id, fresh.id, rangesJson(doc)),
     ...cveRows(db, fresh),
   ]);
   return "inserted";
