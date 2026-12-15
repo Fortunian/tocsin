@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { compareDotted, dottedComparator } from "../../src/check/match/dotted";
+import { matchAdvisory } from "../../src/check/match/index";
 import { DOCUMENTED_STRIPS, normalizeProductVersion } from "../../src/check/product";
 import { call, seedAdvisory, seedKey, seedList, uid } from "../watch/helpers.tcs-37";
 
@@ -87,6 +88,41 @@ describe("normalizeProductVersion: documented strips only", () => {
 
   it.each(["1.24.0-foo", "latest", "not-a-version", "", "1.24.0-1", "1.24.0+build5"])("%j is invalid", (input) => {
     expect(normalizeProductVersion(input, "dotted")).toBeNull();
+  });
+
+  // A Debian tilde before a pre-release tag is part of the version
+  // (2.4.0~rc2 sorts before 2.4.0). It keeps the tag, never becomes the release.
+  it.each([
+    ["2.4.0~rc2", "2.4.0rc2"],
+    ["2.4.0~beta1", "2.4.0beta1"],
+    ["2.4.0~rc2-1~deb12u1", "2.4.0rc2"],
+    ["2.4.0~rc2-1ubuntu1", "2.4.0rc2"],
+    ["2.4.0~alpha~bpo12", "2.4.0alpha"],
+  ])("pre-release tilde %s gives %s", (input, out) => {
+    expect(normalizeProductVersion(input, "dotted")).toEqual({ version: out, stripped: true });
+  });
+
+  it.each(["2.4.0~rc2-1", "2.4.0~bpo12~rc1"])("pre-release tilde %j that no strip reads is invalid", (input) => {
+    expect(normalizeProductVersion(input, "dotted")).toBeNull();
+  });
+
+  it("never reports a tilde pre-release of the fixed version as clean", () => {
+    const adv = {
+      id: "tcs_TCS140TILDE0000000000",
+      ecosystem: "product",
+      component: "acme:widget",
+      affected: [{ introduced: "0", fixed: "2.4.0" }],
+      fixed_versions: ["2.4.0"],
+    } as never;
+    for (const input of ["2.4.0~rc2", "2.4.0~rc2-1~deb12u1"]) {
+      const v = normalizeProductVersion(input, "dotted");
+      expect(v, input).not.toBeNull();
+      expect(matchAdvisory({ ecosystem: "product", name: "acme:widget", version: v!.version, comparator: "dotted" }, adv), input).toEqual({
+        affected: true,
+        fixed_in: "2.4.0",
+      });
+    }
+    expect(normalizeProductVersion("2.4.0~rc2-1", "dotted")).toBeNull();
   });
 
   it("strips nothing for an appliance comparator", () => {

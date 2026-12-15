@@ -33,6 +33,11 @@ export interface DocumentedStrip {
 
 const DISTRO_MARK = /ubuntu|deb|el\d|fc\d|pgdg/i;
 
+// The dotted comparator's pre-release tags (src/check/match/dotted.ts).
+const PRE_RELEASE_TAG = /alpha|beta|pre|rc/i;
+// A Debian tilde that opens a pre-release tag: 2.4.0~rc2 sorts before 2.4.0.
+const TILDE_PRE_RELEASE = /~(?=(?:alpha|beta|pre|rc))/gi;
+
 export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
   {
     // Debian, Ubuntu, RHEL, Fedora and PGDG package revision: 1.24.0-1ubuntu1, 1.24.0-1~deb12u1, 8.0.36-1.el9, 16.1-1.pgdg120+1.
@@ -51,9 +56,14 @@ export const DOCUMENTED_STRIPS: readonly DocumentedStrip[] = [
     },
   },
   {
-    // Debian backport and pre-release tilde: 1.24.0~bpo12.
-    doc: "Debian tilde suffix: '~' and everything after it",
-    at: (v) => v.indexOf("~"),
+    // Debian backport tilde: 1.24.0~bpo12. A tilde suffix that holds a
+    // pre-release tag (2.4.0~rc2) is part of the version and is never cut:
+    // normalizeProductVersion rewrites it to the dotted tag first.
+    doc: "Debian tilde suffix: '~' and everything after it, when it holds no pre-release tag",
+    at: (v) => {
+      const i = v.indexOf("~");
+      return i > 0 && !PRE_RELEASE_TAG.test(v.slice(i)) ? i : -1;
+    },
   },
   {
     // Debian and Ubuntu security build: 2.4.57+deb12u2, 1.18.0+ubuntu1.
@@ -83,10 +93,14 @@ export function normalizeProductVersion(version: string, comparatorName: string)
   const cmp = comparatorByName(comparatorName);
   if (!cmp || cmp.valid(version)) return { version, stripped: false };
   if (comparatorName !== "dotted") return null;
+  // A Debian pre-release tilde keeps its tag: 2.4.0~rc2 -> 2.4.0rc2. Cutting
+  // it would turn a vulnerable pre-release into the fixed release.
+  const v = version.replace(TILDE_PRE_RELEASE, "");
+  if (v !== version && cmp.valid(v)) return { version: v, stripped: true };
   for (const s of DOCUMENTED_STRIPS) {
-    const i = s.at(version);
+    const i = s.at(v);
     if (i <= 0) continue;
-    const out = version.slice(0, i);
+    const out = v.slice(0, i);
     if (cmp.valid(out)) return { version: out, stripped: true };
   }
   return null;
