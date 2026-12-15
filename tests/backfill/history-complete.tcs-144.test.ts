@@ -93,6 +93,18 @@ describe("the import route sets history_complete", () => {
     expect((await flag(p.id)).history_complete).toBe(0);
   });
 
+  it("a batch with an error keeps the cursor, so a resume resends it before final", async () => {
+    const p = await seedProduct();
+    const cursor = async () => (await env.DB.prepare("SELECT last_id, done_at FROM backfill WHERE ecosystem = 'product'").first<{ last_id: string | null; done_at: string | null }>())?.last_id ?? null;
+    await post([], false);
+    const before = await cursor();
+    const bad = { cveMetadata: { state: "PUBLISHED" }, containers: {} };
+    const a = await post([recordFor(p), bad], false);
+    expect(a.errors.length).toBeGreaterThan(0);
+    expect(await cursor()).toBe(before);
+    expect((await flag(p.id)).history_complete).toBe(0);
+  });
+
   it("a product with records but no CNA alias stays 0", async () => {
     const p = await seedProduct();
     await post([recordFor(p)], false);

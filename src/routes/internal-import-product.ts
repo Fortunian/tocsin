@@ -99,15 +99,19 @@ route.post(
       if (wrote) imported += 1;
       else if (!failed) unchanged += 1;
     }
-    const final = b.final === true ? 1 : 0;
+    // TCS-144: a batch with errors never advances the cursor and never ends the
+    // run. last_id binds NULL, so the upsert keeps the stored cursor (or resets
+    // it on start) and a resume resends the failed batch.
+    const failed = errors.length > 0;
+    const final = b.final === true && !failed ? 1 : 0;
     const start = b.start === true ? 1 : 0;
-    const res = await db.prepare(BACKFILL_UPSERT_SQL).bind(ECOSYSTEM, new Date().toISOString(), imported, unchanged, skipped, b.last_id, final, oldest, start).first<{ last_id: string; done_at: string | null }>();
+    const res = await db.prepare(BACKFILL_UPSERT_SQL).bind(ECOSYSTEM, new Date().toISOString(), imported, unchanged, skipped, failed ? null : b.last_id, final, oldest, start).first<{ last_id: string; done_at: string | null }>();
     // TCS-144: the final batch with 0 errors marks the history of each product
     // that received records and has a CNA alias. scripts/backfill/cvelist-import.mjs
-    // stops at the first batch with errors, so a run with a failed batch never
-    // sends its final batch.
-    if (final === 1 && errors.length === 0) await db.prepare(PRODUCT_HISTORY_DONE_ALL_SQL).run();
-    return jsonUtf8(c, { ecosystem: ECOSYSTEM, imported, unchanged, skipped, errors, warnings: warnings.slice(0, 20), last_id: res?.last_id ?? b.last_id, done_at: res?.done_at ?? null }, 200, NO_STORE);
+    // stops at the first batch with errors; the route also refuses to move the
+    // cursor past such a batch, so a resume resends it before any final mark.
+    if (final === 1) await db.prepare(PRODUCT_HISTORY_DONE_ALL_SQL).run();
+    return jsonUtf8(c, { ecosystem: ECOSYSTEM, imported, unchanged, skipped, errors, warnings: warnings.slice(0, 20), last_id: res?.last_id ?? (failed ? null : b.last_id), done_at: res?.done_at ?? null }, 200, NO_STORE);
   },
 );
 
