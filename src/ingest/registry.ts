@@ -4,6 +4,7 @@
 // the tick, after the other sources (TCS-117).
 import type { Env } from "../env";
 import { bunRuntime } from "./bun-runtime";
+import { cvelist } from "./cvelist";
 import { D1_RETRY_DEFAULTS, d1RetryConfig, isD1Overload, withD1Retry } from "./d1-retry";
 import { denoRuntime } from "./deno-runtime";
 import { epss } from "./epss";
@@ -27,6 +28,7 @@ export const defaultRegistry: Record<string, Ingester> = {
   "python-runtime": pythonRuntime,
   "deno-runtime": denoRuntime,
   "bun-runtime": bunRuntime,
+  cvelist,
 };
 
 // sources is a fixed set of rows (docs/RETENTION.md); this scan is bounded.
