@@ -1,3 +1,6 @@
-// Seam for the later product wave "vendor-cisco" (TCS-123 rollout). Empty on purpose:
-// no sources row, not in defaultRegistry. The wave that builds it adds both.
-export {};
+// vendor-cisco (TCS-128): Cisco PSIRT public CSAF 2.0 data, no credential.
+// Not in defaultRegistry until its sources row exists (migration 0040).
+import { csafIngester } from "./csaf";
+
+// Code fallback for sources.config_json.index_url of the vendor-cisco row.
+export const vendorCisco = csafIngester({ id: "vendor-cisco", table: "vendor_cisco_docs", indexUrl: "https://www.cisco.com/.well-known/csaf/changes.csv" });

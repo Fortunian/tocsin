@@ -1,3 +1,6 @@
-// Seam for the later product wave "vendor-paloalto" (TCS-123 rollout). Empty on purpose:
-// no sources row, not in defaultRegistry. The wave that builds it adds both.
-export {};
+// vendor-paloalto (TCS-128): Palo Alto Networks security advisories as CSAF 2.0.
+// Not in defaultRegistry until its sources row exists (migration 0040).
+import { csafIngester } from "./csaf";
+
+// Code fallback for sources.config_json.index_url of the vendor-paloalto row.
+export const vendorPaloalto = csafIngester({ id: "vendor-paloalto", table: "vendor_paloalto_docs", indexUrl: "https://security.paloaltonetworks.com/csaf/changes.csv" });

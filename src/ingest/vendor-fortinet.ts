@@ -1,3 +1,6 @@
-// Seam for the later product wave "vendor-fortinet" (TCS-123 rollout). Empty on purpose:
-// no sources row, not in defaultRegistry. The wave that builds it adds both.
-export {};
+// vendor-fortinet (TCS-128): FortiGuard PSIRT advisories as CSAF 2.0.
+// Not in defaultRegistry until its sources row exists (migration 0040).
+import { csafIngester } from "./csaf";
+
+// Code fallback for sources.config_json.index_url of the vendor-fortinet row.
+export const vendorFortinet = csafIngester({ id: "vendor-fortinet", table: "vendor_fortinet_docs", indexUrl: "https://filestore.fortinet.com/fortiguard/psirt/csaf/changes.csv" });
