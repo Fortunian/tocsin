@@ -16,7 +16,16 @@ Kept forever. One row per `(cve, advisory_id)`: every CVE id of an advisory, wri
 
 ## sources
 
-A fixed set of rows (12 today: the 10 ingesters `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
+A fixed set of rows (13 today: the 11 ingesters `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, `cvelist`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
+`cvelist` (TCS-124) keeps its delta cursor and write cap in `config_json`; the cursor is overwritten in place after each delta read in full.
+
+## product_catalog
+
+Reference rows (TCS-124, migration 0039): one row per watched product, 20 today, under 200 after the 6 rollout waves. Rows change in place; a product is switched off with `enabled = 0`, never deleted. No delete job.
+
+## product_aliases
+
+Reference rows (TCS-124, migration 0039): the names that resolve to a `product_catalog` row, about 70 today, under 3,000 after the rollout. Rows are added by migrations only. No delete job.
 
 ## backfill
 
