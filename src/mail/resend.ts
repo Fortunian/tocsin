@@ -1,5 +1,5 @@
 import type { MailMessage, Mailer } from "./send";
-import { MailSendError } from "./send";
+import { MailSendError, timeoutSignal } from "./send";
 
 // Resend Email API (TCS-97). A vendor protocol constant, not a knob.
 const RESEND_SEND_URL = "https://api.resend.com/emails";
@@ -9,26 +9,45 @@ const RESEND_SEND_URL = "https://api.resend.com/emails";
 // fake (src/mail/fake.ts). The key goes in the Authorization header only,
 // never in a log line or an error message.
 export class ResendMailer implements Mailer {
-  constructor(private readonly apiKey: string) {}
+  constructor(
+    private readonly apiKey: string,
+    private readonly timeoutMs?: number,
+  ) {}
 
   async send(msg: MailMessage): Promise<void> {
+    const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` };
+    if (msg.idempotencyKey) headers["Idempotency-Key"] = msg.idempotencyKey;
     const res = await fetch(RESEND_SEND_URL, {
+      ...timeoutSignal(this.timeoutMs),
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
-      body: JSON.stringify({ from: msg.from, to: [msg.to], subject: msg.subject, text: msg.text }),
+      headers,
+      body: JSON.stringify({
+        from: msg.from,
+        to: [msg.to],
+        subject: msg.subject,
+        text: msg.text,
+        ...(msg.headers ? { headers: msg.headers } : {}),
+      }),
     });
-    if (!res.ok) throw new MailSendError(res.status, errorDetail(await res.text().catch(() => "")).slice(0, 200));
+    if (!res.ok) {
+      const { message, code } = errorDetail(await res.text().catch(() => ""));
+      throw new MailSendError(res.status, message.slice(0, 200), code);
+    }
   }
 }
 
-// Resend answers an error as JSON with a `message` field; any other body is kept as text.
-function errorDetail(body: string): string {
+// Resend answers an error as JSON with `message` and `name` fields; any other body is kept as text.
+function errorDetail(body: string): { message: string; code?: string } {
   try {
     const parsed: unknown = JSON.parse(body);
-    const message = parsed !== null && typeof parsed === "object" ? (parsed as { message?: unknown }).message : undefined;
-    if (typeof message === "string") return message;
+    if (parsed !== null && typeof parsed === "object") {
+      const { message, name } = parsed as { message?: unknown; name?: unknown };
+      const code = typeof name === "string" ? name.slice(0, 64) : undefined;
+      if (typeof message === "string") return { message, code };
+      return { message: body, code };
+    }
   } catch {
     // not JSON
   }
-  return body;
+  return { message: body };
 }

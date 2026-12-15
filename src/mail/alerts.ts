@@ -5,6 +5,11 @@
 // send through the seam (getMailer) -> mark delivered. 'delivered' is written
 // only after the send resolved. A failed send refunds the caps and retries the
 // rows with webhooks.backoff_seconds.
+// TCS-139 (exactly once): before the send, the group of rows gets a send_key
+// (sha256 of the list id and the sorted advisory ids). The provider gets it as
+// the idempotency key, and a group left 'sending' or retried after an
+// ambiguous answer is re-sent only with that key, so a repeat is deduped by
+// the provider. A 429/5xx uses no attempt: the rows wait and the pass stops.
 
 import type { AffectedItem } from "../check/run";
 import type { Env } from "../env";
@@ -14,15 +19,22 @@ import { FALLBACK_BACKOFF_SECONDS } from "../queue/run";
 import { FALLBACK_DAILY_SEND_CAP, FALLBACK_DKIM_DOMAIN, FALLBACK_DKIM_SELECTOR, FALLBACK_FROM_ADDRESS, FALLBACK_MAIL_PROVIDER } from "../routes/keys";
 import type { Advisory } from "../schema/advisory";
 import type { WatchlistFilter } from "../watchlists/filter";
-import { type AlertCaps, type AlertWindows, refundAlertSend, reserveAlertSend } from "./send-caps";
-import { type AlertItem, renderAlertEmail } from "./alert-text";
+import { sha256Hex } from "../middleware/auth";
+import { type AlertCap, type AlertCaps, type AlertWindows, refundAlertSend, reserveAlertSend } from "./send-caps";
+import { mailboxOf } from "./mailbox";
+import { type AlertItem, renderAlertEmail, unsubscribeUrl } from "./alert-text";
 import { MAIL_WARNING_SQL, resolveDkim } from "./dkim";
-import { type Mailer, getMailer, providerSignsDkim } from "./send";
+import { type Mailer, MailSendError, classifyMailError, getMailer, providerSignsDkim } from "./send";
 import { loadUnsubscribeKey, unsubscribeToken } from "./unsubscribe-token";
 
 // Code fallbacks only. The live values are settings rows (migrations/0037_email_delivery.sql).
-// settings.mail.alerts_per_key_per_day: most alert mails per API key per UTC day.
+// settings.mail.alerts_per_key_per_day: most alert mails per mailbox per UTC day
+// (TCS-139: plus-aliases of one mailbox share it; one key has one mailbox).
 export const FALLBACK_ALERTS_PER_KEY_PER_DAY = 20;
+// settings.mail.alerts_daily_cap (migrations/0047_mail_alert_hardening.sql): most
+// alert mails per UTC day, all lists. Must be below settings.mail.daily_send_cap,
+// so key-confirmation mail keeps a reserve.
+export const FALLBACK_ALERTS_DAILY_CAP = 400;
 // settings.mail.alerts_lists_per_tick: most email lists one cron tick mails.
 export const FALLBACK_ALERTS_LISTS_PER_TICK = 200;
 // settings.mail.alerts_max_items: most advisories in one alert mail.
@@ -31,6 +43,15 @@ export const FALLBACK_ALERTS_MAX_ITEMS = 100;
 export const FALLBACK_ALERTS_LEASE_SECONDS = 300;
 // settings.mail.unsubscribe_base_url: origin of the unsubscribe link in the mail.
 export const FALLBACK_UNSUBSCRIBE_BASE_URL = "https://tocsin.sh";
+// settings.mail.send_timeout_ms (migrations/0047_mail_alert_hardening.sql): the
+// fetch timeout of one alert send. Must be below the lease (mail.alerts_lease_seconds).
+export const FALLBACK_SEND_TIMEOUT_MS = 10_000;
+// settings.mail.send_interval_ms (migrations/0047): the wait between two alert
+// sends of one pass, to keep to the provider's rate (ASSUMPTION A5: 2 per second).
+export const FALLBACK_SEND_INTERVAL_MS = 500;
+// settings.mail.provider_retry_seconds (migrations/0047): how long rows wait
+// after a provider 429/5xx. The attempt count does not change.
+export const FALLBACK_PROVIDER_RETRY_SECONDS = 300;
 
 // Claims the due rows of one email list: at most ?4 rows move to 'sending'
 // with next_at = the lease end. A 'sending' row whose lease ended is claimed
@@ -42,13 +63,30 @@ export const FALLBACK_UNSUBSCRIBE_BASE_URL = "https://tocsin.sh";
 // in index order: pending rows first, the oldest due first, then expired
 // leases. ORDER BY cursor would make SQLite pick idx_deliveries_watchlist_cursor
 // and read every row of the list (tests/mail/alert-plan.tcs-126.test.ts).
+// TCS-139: only rows with no send_key. A row with a key belongs to a mail
+// that may have gone out; ALERT_GROUP_CLAIM_SQL re-sends it with that key.
 export const ALERT_CLAIM_SQL = `UPDATE deliveries SET status = 'sending', next_at = ?3
 WHERE watchlist_id = ?1 AND advisory_id IN (
   SELECT advisory_id FROM deliveries
-  WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2
+  WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2 AND send_key IS NULL
   ORDER BY status, next_at LIMIT ?4)
   AND EXISTS (SELECT 1 FROM watchlists w WHERE w.id = ?1 AND w.delivery = 'email' AND w.paused_at IS NULL)
 RETURNING advisory_id, attempt, affected_json`;
+
+// TCS-139: claims the due rows of ONE stored send_key of the list (pending, or
+// sending with an ended lease). The mail of that group is re-sent with the same
+// key, so the provider dedups it. The inner read walks
+// idx_deliveries_watchlist_status_next_at within one list, like ALERT_CLAIM_SQL.
+// A group is never larger than mail.alerts_max_items: it was stamped from one claim.
+// ?1 watchlist_id, ?2 now ISO, ?3 lease end ISO.
+export const ALERT_GROUP_CLAIM_SQL = `UPDATE deliveries SET status = 'sending', next_at = ?3
+WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2
+  AND send_key = (
+    SELECT send_key FROM deliveries
+    WHERE watchlist_id = ?1 AND status IN ('pending', 'sending') AND next_at <= ?2 AND send_key IS NOT NULL
+    ORDER BY status, next_at LIMIT 1)
+  AND EXISTS (SELECT 1 FROM watchlists w WHERE w.id = ?1 AND w.delivery = 'email' AND w.paused_at IS NULL)
+RETURNING advisory_id, attempt, affected_json, send_key`;
 
 // Puts the claimed rows of one list back to 'pending' after a refused cap
 // reserve: next_at = the next UTC midnight, last_error names the cap, attempt
@@ -58,11 +96,14 @@ export const ALERT_HOLD_SQL = `UPDATE deliveries SET status = 'pending', next_at
 WHERE watchlist_id = ?3 AND status = 'sending' AND next_at = ?4
   AND advisory_id IN (SELECT value FROM json_each(?5))`;
 
-// The two send_counters windows of one alert mail of this key on this UTC day.
-export function alertWindows(keyId: string, now: Date): AlertWindows {
+// The three send_counters windows of one alert mail to this address on this
+// UTC day. The mailbox window holds a hash of the mailbox, never the address.
+export async function alertWindows(email: string, now: Date): Promise<AlertWindows> {
   const day = now.toISOString().slice(0, 10);
-  return { key: `alert:${keyId}:${day}`, day: `day:${day}` };
+  return { box: `alertbox:${await sha256Hex(mailboxOf(email))}:${day}`, alertDay: `alertday:${day}`, day: `day:${day}` };
 }
+
+const HOLD_ERROR: Record<AlertCap, string> = { mailbox: "mail_cap_mailbox", alerts_day: "mail_cap_alerts_day", day: "mail_cap_day" };
 
 // The first instant of the next UTC day, as an ISO string.
 export function nextUtcMidnight(now: Date): string {
@@ -71,6 +112,7 @@ export function nextUtcMidnight(now: Date): string {
 
 export interface CapStep {
   keyId: string;
+  email: string;
   watchlistId: string;
   advisoryIds: string[];
   lease: string;
@@ -78,24 +120,26 @@ export interface CapStep {
   now: Date;
 }
 
-export type CapStepResult = { reserved: true; windows: AlertWindows } | { reserved: false; cap: "key" | "day" };
+export type CapStepResult = { reserved: true; windows: AlertWindows } | { reserved: false; cap: AlertCap };
 
-// Dedup before spend: reserve the two send_counters windows before the
+// Dedup before spend: reserve the three send_counters windows before the
 // metered send. Refused: the claimed rows wait for the next UTC day, one warn
-// line is logged, and for the day cap the sources row 'mail' gets the warning
-// and one alert line. Nothing is sent on a refusal.
+// line is logged, and for the alert day cap and the total day cap the sources
+// row 'mail' gets the warning and one alert line. Nothing is sent on a refusal.
 export async function reserveOrHold(db: D1Database, s: CapStep): Promise<CapStepResult> {
-  const windows = alertWindows(s.keyId, s.now);
+  const windows = await alertWindows(s.email, s.now);
   const nowIso = s.now.toISOString();
   const r = await reserveAlertSend(db, windows, s.caps, nowIso);
   if (r.reserved) return { reserved: true, windows };
 
-  const cap: "key" | "day" = r.keyFull ? "key" : "day";
-  const lastError = cap === "key" ? "mail_cap_key" : "mail_cap_day";
-  await db.prepare(ALERT_HOLD_SQL).bind(nextUtcMidnight(s.now), lastError, s.watchlistId, s.lease, JSON.stringify(s.advisoryIds)).run();
+  const cap = r.cap;
+  await db.prepare(ALERT_HOLD_SQL).bind(nextUtcMidnight(s.now), HOLD_ERROR[cap], s.watchlistId, s.lease, JSON.stringify(s.advisoryIds)).run();
   console.warn(JSON.stringify({ lane: "mail-alerts", warn: "alert_cap_hit", cap, key_id: s.keyId, rows: s.advisoryIds.length }));
-  if (cap === "day") {
-    const day = nowIso.slice(0, 10);
+  const day = nowIso.slice(0, 10);
+  if (cap === "alerts_day") {
+    await db.prepare(MAIL_WARNING_SQL).bind(`alert mail cap hit on ${day}: ${s.caps.alertDay} alert mails sent; alert mail waits for the next UTC day`, nowIso).run();
+    console.error(JSON.stringify({ lane: "mail-alerts", alert: "alerts_daily_cap_hit", cap: s.caps.alertDay }));
+  } else if (cap === "day") {
     await db.prepare(MAIL_WARNING_SQL).bind(`daily send cap hit on ${day}: ${s.caps.day} mails sent; alert mail waits for the next UTC day`, nowIso).run();
     console.error(JSON.stringify({ lane: "mail-alerts", alert: "daily_send_cap_hit", cap: s.caps.day }));
   }
@@ -133,6 +177,14 @@ export const ALERT_DELIVERED_SQL = `UPDATE deliveries SET status = 'delivered', 
 export const ALERT_RETRY_SQL = `UPDATE deliveries SET status = 'pending', next_at = ?1, last_error = 'mail_send', attempt = attempt + 1 ${LEASE_GUARD} AND attempt = ?5`;
 // ?1 next_at (the time of the failure); ?5 last_error; ?6 attempt, or -1 for every claimed row.
 export const ALERT_FAILED_SQL = `UPDATE deliveries SET status = 'failed', next_at = ?1, last_error = ?5, attempt = attempt + 1 ${LEASE_GUARD} AND (?6 = -1 OR attempt = ?6)`;
+// TCS-139: binds the rows of one mail to its idempotency key, before the send. ?1 send_key.
+export const ALERT_STAMP_SQL = `UPDATE deliveries SET send_key = ?1 ${LEASE_GUARD}`;
+// TCS-139: a provider 429/5xx. The rows wait, attempt unchanged, key kept.
+// ?1 next_at; ?5 last_error ('mail_provider_<status>').
+export const ALERT_DEFER_SQL = `UPDATE deliveries SET status = 'pending', next_at = ?1, last_error = ?5 ${LEASE_GUARD}`;
+// TCS-139: a rejected send (other 4xx) did not go out; the key is dropped, so
+// the retry is a fresh mail and is never mistaken for an accepted one. ?1 unused (NULL).
+export const ALERT_UNKEY_SQL = `UPDATE deliveries SET send_key = ?1 ${LEASE_GUARD}`;
 // A sent mail: the list shows when it last got one. An email list has no HTTP code.
 export const ALERT_LIST_DELIVERED_SQL = "UPDATE watchlists SET last_delivery_at = ?1, last_delivery_code = NULL WHERE id = ?2";
 
@@ -140,6 +192,11 @@ export interface AlertDeps {
   // Test seam: a mailer to use in place of getMailer(). The PR suite passes a
   // failing one; production passes nothing.
   mailer?: Mailer | null;
+  // Test seam (TCS-139): the time of one list's claim. Production: the pass
+  // time plus the wall time spent since the pass started.
+  clock?: () => Date;
+  // Test seam (TCS-139): the wait between two sends. Production: scheduler.wait.
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface AlertSummary {
@@ -161,14 +218,18 @@ interface Knobs {
   backoff: number[];
   dkimDomain: string;
   dkimSelector: string;
+  sendTimeoutMs: number;
+  sendIntervalMs: number;
+  providerRetrySeconds: number;
 }
 
 async function readKnobs(db: D1Database): Promise<Knobs> {
-  const [provider, from, dayCap, keyCap, listsPerTick, maxItems, leaseSeconds, baseUrl, backoff, dkimDomain, dkimSelector] = await Promise.all([
+  const [provider, from, dayCap, keyCap, alertsDayCap, listsPerTick, maxItems, leaseSeconds, baseUrl, backoff, dkimDomain, dkimSelector, sendTimeoutMs, sendIntervalMs, providerRetrySeconds] = await Promise.all([
     getSettingText(db, "mail.provider", FALLBACK_MAIL_PROVIDER),
     getSettingText(db, "mail.from_address", FALLBACK_FROM_ADDRESS),
     getSettingInt(db, "mail.daily_send_cap", FALLBACK_DAILY_SEND_CAP),
     getSettingInt(db, "mail.alerts_per_key_per_day", FALLBACK_ALERTS_PER_KEY_PER_DAY),
+    getSettingInt(db, "mail.alerts_daily_cap", FALLBACK_ALERTS_DAILY_CAP),
     getSettingInt(db, "mail.alerts_lists_per_tick", FALLBACK_ALERTS_LISTS_PER_TICK),
     getSettingInt(db, "mail.alerts_max_items", FALLBACK_ALERTS_MAX_ITEMS),
     getSettingInt(db, "mail.alerts_lease_seconds", FALLBACK_ALERTS_LEASE_SECONDS),
@@ -176,8 +237,25 @@ async function readKnobs(db: D1Database): Promise<Knobs> {
     getSettingIntList(db, "webhooks.backoff_seconds", FALLBACK_BACKOFF_SECONDS),
     getSettingText(db, "mail.dkim_domain", FALLBACK_DKIM_DOMAIN),
     getSettingText(db, "mail.dkim_selector", FALLBACK_DKIM_SELECTOR),
+    getSettingInt(db, "mail.send_timeout_ms", FALLBACK_SEND_TIMEOUT_MS),
+    getSettingInt(db, "mail.send_interval_ms", FALLBACK_SEND_INTERVAL_MS),
+    getSettingInt(db, "mail.provider_retry_seconds", FALLBACK_PROVIDER_RETRY_SECONDS),
   ]);
-  return { provider, from, caps: { key: keyCap, day: dayCap }, listsPerTick, maxItems, leaseSeconds, baseUrl, backoff, dkimDomain, dkimSelector };
+  return {
+    provider,
+    from,
+    caps: { box: keyCap, alertDay: alertsDayCap, day: dayCap },
+    listsPerTick,
+    maxItems,
+    leaseSeconds,
+    baseUrl,
+    backoff,
+    dkimDomain,
+    dkimSelector,
+    sendTimeoutMs,
+    sendIntervalMs,
+    providerRetrySeconds,
+  };
 }
 
 function errText(err: unknown): string {
@@ -198,27 +276,52 @@ interface ClaimedRow {
   advisory_id: string;
   attempt: number;
   affected_json: string | null;
+  send_key?: string | null;
 }
 
-interface ListCtx {
+interface PassCtx {
   db: D1Database;
   k: Knobs;
   mailer: Mailer;
   unsubscribeKey: CryptoKey;
-  now: Date;
+  clock: () => Date;
+  sleep: (ms: number) => Promise<void>;
   sum: AlertSummary;
+  // Sends started in this pass (shared by every list); every send after the first waits mail.send_interval_ms.
+  pace: { sends: number };
 }
 
-// One list: claim and load, reserve, render, send, write the result.
-async function mailList(c: ListCtx, watchlistId: string): Promise<void> {
+// One list: the pass context plus this list's own claim time.
+interface ListCtx extends PassCtx {
+  now: Date;
+}
+
+// "stop": the provider asked us to back off (429/5xx); no more lists this pass.
+type ListOutcome = "next" | "stop";
+
+// The idempotency key of one alert mail: sha256 hex of the list id and the sorted advisory ids.
+export function alertSendKey(watchlistId: string, advisoryIds: string[]): Promise<string> {
+  return sha256Hex(`${watchlistId}\n${[...advisoryIds].sort().join("\n")}`);
+}
+
+// One list: claim and load, reserve, stamp the send key, send, write the result.
+async function mailList(c: ListCtx, watchlistId: string): Promise<ListOutcome> {
   const nowIso = c.now.toISOString();
+  // TCS-139: the lease starts at this list's own claim time, not the pass start.
   const lease = new Date(c.now.getTime() + c.k.leaseSeconds * 1000).toISOString();
-  const [claim, load] = await c.db.batch([
-    c.db.prepare(ALERT_CLAIM_SQL).bind(watchlistId, nowIso, lease, c.k.maxItems),
+  // A group that may have gone out (left 'sending', or retried after an
+  // ambiguous answer) goes first, with its stored key; else a fresh claim.
+  const [group, load] = await c.db.batch([
+    c.db.prepare(ALERT_GROUP_CLAIM_SQL).bind(watchlistId, nowIso, lease),
     c.db.prepare(ALERT_LOAD_SQL).bind(watchlistId),
   ]);
-  const rows = claim.results as unknown as ClaimedRow[];
-  if (rows.length === 0) return;
+  let rows = group.results as unknown as ClaimedRow[];
+  let storedKey: string | null = rows[0]?.send_key ?? null;
+  if (rows.length === 0) {
+    rows = (await c.db.prepare(ALERT_CLAIM_SQL).bind(watchlistId, nowIso, lease, c.k.maxItems).all<ClaimedRow>()).results;
+    storedKey = null;
+  }
+  if (rows.length === 0) return "next";
   const ids = rows.map((r) => r.advisory_id);
   const idsJson = JSON.stringify(ids);
   c.sum.rows += rows.length;
@@ -226,15 +329,16 @@ async function mailList(c: ListCtx, watchlistId: string): Promise<void> {
 
   // No recipient: the key or the list is gone, or the list left email mode. Nothing is sent.
   if (!list?.email) {
-    await c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, idsJson, "no_recipient", -1).run();
+    const failed = await c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, idsJson, "no_recipient", -1).run();
+    await warnFailed(c.db, c.now, failed.meta.changes, watchlistId, "no_recipient");
     console.error(JSON.stringify({ lane: "mail-alerts", watchlist_id: watchlistId, err: "no_recipient", rows: rows.length }));
-    return;
+    return "next";
   }
 
-  const cap = await reserveOrHold(c.db, { keyId: list.key_id, watchlistId, advisoryIds: ids, lease, caps: c.k.caps, now: c.now });
+  const cap = await reserveOrHold(c.db, { keyId: list.key_id, email: list.email, watchlistId, advisoryIds: ids, lease, caps: c.k.caps, now: c.now });
   if (!cap.reserved) {
     c.sum.capped += 1;
-    return;
+    return "next";
   }
 
   const { results: docRows } = await c.db.prepare(ALERT_DOCS_SQL).bind(idsJson).all<{ id: string; doc_json: string }>();
@@ -246,69 +350,153 @@ async function mailList(c: ListCtx, watchlistId: string): Promise<void> {
   const missing = ids.filter((id) => !docs.has(id));
   if (missing.length) {
     // Rule 10: a mail states only stored facts. A row with no stored advisory is not mailed.
-    await c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, JSON.stringify(missing), "advisory_missing", -1).run();
+    const failed = await c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, JSON.stringify(missing), "advisory_missing", -1).run();
+    await warnFailed(c.db, c.now, failed.meta.changes, watchlistId, "advisory_missing");
   }
   const sendIds = ids.filter((id) => docs.has(id));
+  const sendIdsJson = JSON.stringify(sendIds);
   if (items.length === 0) {
     await refundAlertSend(c.db, cap.windows);
-    return;
+    return "next";
   }
 
+  // Dedup before spend: the rows carry the key before the provider sees it.
+  // A stamp that moves fewer rows (another tick took them) throws: nothing was sent.
+  const sendKey = storedKey ?? (await alertSendKey(watchlistId, sendIds));
+  if (!storedKey) {
+    const stamp = await c.db.prepare(ALERT_STAMP_SQL).bind(sendKey, watchlistId, lease, sendIdsJson).run();
+    if (stamp.meta.changes !== sendIds.length) {
+      await refundAlertSend(c.db, cap.windows);
+      throw new Error(`send_key stamp moved ${stamp.meta.changes} of ${sendIds.length} rows`);
+    }
+  }
+
+  const token = await unsubscribeToken(c.unsubscribeKey, watchlistId);
   const mail = renderAlertEmail({
     list: { id: watchlistId, name: list.name, filter: JSON.parse(list.filter_json) as WatchlistFilter },
     items,
     baseUrl: c.k.baseUrl,
-    unsubscribeToken: await unsubscribeToken(c.unsubscribeKey, watchlistId),
+    unsubscribeToken: token,
   });
+  // RFC 8058 one-click: the mail client POSTs this URL with body
+  // List-Unsubscribe=One-Click; POST /v1/unsubscribe reads list and token from the query.
+  const headers = { "List-Unsubscribe": `<${unsubscribeUrl(c.k.baseUrl, watchlistId, token)}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
 
+  // Pace the pass to the provider's rate: wait before every send but the first.
+  if (c.pace.sends > 0 && c.k.sendIntervalMs > 0) await c.sleep(c.k.sendIntervalMs);
+  c.pace.sends += 1;
+
+  let outcome: ReturnType<typeof classifyMailError> | "sent" = "sent";
+  let sendErr: unknown = null;
   try {
-    await c.mailer.send({ to: list.email, from: c.k.from, subject: mail.subject, text: mail.text });
+    await c.mailer.send({ to: list.email, from: c.k.from, subject: mail.subject, text: mail.text, headers, idempotencyKey: sendKey });
   } catch (err) {
-    // The mail did not go out: give the cap slots back, retry each row at its next backoff step.
-    c.sum.send_errors += 1;
-    await refundAlertSend(c.db, cap.windows);
-    await c.db.batch(retryStatements(c, watchlistId, lease, rows.filter((r) => docs.has(r.advisory_id))));
-    console.error(JSON.stringify({ lane: "mail-alerts", watchlist_id: watchlistId, err: `mail_send: ${errText(err)}`, rows: sendIds.length }));
-    return;
+    sendErr = err;
+    outcome = classifyMailError(err);
   }
 
-  // Sent. Only now is a row 'delivered'. A fault in this write leaves the rows
-  // 'sending'; the lease ends and a later tick mails them again (at least once).
-  const done = c.now.toISOString();
-  await c.db.batch([
-    c.db.prepare(ALERT_DELIVERED_SQL).bind(done, watchlistId, lease, JSON.stringify(sendIds)),
-    c.db.prepare(ALERT_LIST_DELIVERED_SQL).bind(done, watchlistId),
-  ]);
-  c.sum.emails += 1;
+  if (outcome === "sent" || outcome === "already_sent") {
+    // Sent (or the provider says this key's mail was accepted before). Only
+    // now is a row 'delivered'. A fault in this write leaves the rows
+    // 'sending' with their key; a later tick re-sends with the same key and
+    // the provider answers without a second mail.
+    const done = c.now.toISOString();
+    await c.db.batch([
+      c.db.prepare(ALERT_DELIVERED_SQL).bind(done, watchlistId, lease, sendIdsJson),
+      c.db.prepare(ALERT_LIST_DELIVERED_SQL).bind(done, watchlistId),
+    ]);
+    c.sum.emails += 1;
+    return "next";
+  }
+
+  // The mail did not go out (or it is not known): give the cap slots back.
+  c.sum.send_errors += 1;
+  await refundAlertSend(c.db, cap.windows);
+  const sentRows = rows.filter((r) => docs.has(r.advisory_id));
+  if (outcome === "transient") {
+    // 429/5xx: the provider did not take it. No attempt is used; the rows wait
+    // mail.provider_retry_seconds with their key, and the pass stops (back off).
+    const status = sendErr instanceof MailSendError ? sendErr.status : 0;
+    const nextAt = new Date(c.now.getTime() + c.k.providerRetrySeconds * 1000).toISOString();
+    await c.db.prepare(ALERT_DEFER_SQL).bind(nextAt, watchlistId, lease, sendIdsJson, `mail_provider_${status}`).run();
+    console.error(JSON.stringify({ lane: "mail-alerts", watchlist_id: watchlistId, err: `mail_provider: ${errText(sendErr)}`, rows: sendIds.length, action: "back_off" }));
+    return "stop";
+  }
+  // ambiguous (timeout, network): the key stays, so the retry carries it.
+  // rejected (other 4xx): the key is dropped first; the retry is a fresh mail.
+  const stmts = outcome === "rejected" ? [c.db.prepare(ALERT_UNKEY_SQL).bind(null, watchlistId, lease, sendIdsJson)] : [];
+  const retry = retryStatements(c, watchlistId, lease, sentRows);
+  const results = await c.db.batch([...stmts, ...retry.map((r) => r.stmt)]);
+  const failedRows = retry.reduce((n, r, i) => n + (r.failed ? (results[stmts.length + i]?.meta.changes ?? 0) : 0), 0);
+  await warnFailed(c.db, c.now, failedRows, watchlistId, "mail_send");
+  console.error(JSON.stringify({ lane: "mail-alerts", watchlist_id: watchlistId, err: `mail_send: ${errText(sendErr)}`, class: outcome, rows: sendIds.length }));
+  return "next";
 }
 
 // One statement per distinct attempt value: a row with attempts left goes back
 // to 'pending' at backoff[attempt]; a row past the last step is 'failed'.
-function retryStatements(c: ListCtx, watchlistId: string, lease: string, rows: ClaimedRow[]): D1PreparedStatement[] {
+function retryStatements(c: ListCtx, watchlistId: string, lease: string, rows: ClaimedRow[]): Array<{ stmt: D1PreparedStatement; failed: boolean }> {
   const nowIso = c.now.toISOString();
   const byAttempt = new Map<number, string[]>();
   for (const r of rows) byAttempt.set(r.attempt, [...(byAttempt.get(r.attempt) ?? []), r.advisory_id]);
   return [...byAttempt].map(([attempt, ids]) => {
     const json = JSON.stringify(ids);
-    if (attempt + 1 > c.k.backoff.length) return c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, json, "mail_send", attempt);
+    if (attempt + 1 > c.k.backoff.length) return { stmt: c.db.prepare(ALERT_FAILED_SQL).bind(nowIso, watchlistId, lease, json, "mail_send", attempt), failed: true };
     const nextAt = new Date(c.now.getTime() + c.k.backoff[attempt] * 1000).toISOString();
-    return c.db.prepare(ALERT_RETRY_SQL).bind(nextAt, watchlistId, lease, json, attempt);
+    return { stmt: c.db.prepare(ALERT_RETRY_SQL).bind(nextAt, watchlistId, lease, json, attempt), failed: false };
   });
+}
+
+// TCS-139 item 5: rows that a statement moved to 'failed' write the sources
+// row 'mail' warning (shown by /v1/status). Ids and counts only, never an
+// email. Written only when the statement moved rows (meta.changes > 0). A
+// fault here is logged: the rows are already 'failed' and stay so.
+async function warnFailed(db: D1Database, now: Date, rows: number, watchlistId: string, reason: string): Promise<void> {
+  if (rows <= 0) return;
+  try {
+    await db.prepare(MAIL_WARNING_SQL).bind(`alert mail failed: ${rows} rows of list ${watchlistId}: ${reason}`, now.toISOString()).run();
+  } catch (err) {
+    console.error(JSON.stringify({ lane: "mail-alerts", err: errText(err), step: "failed warning" }));
+  }
+}
+
+// Fail closed (TCS-139): a knob out of range stops the pass before any claim.
+// One error line and the sources row 'mail' warning (shown by /v1/status).
+async function knobOutOfRange(db: D1Database, now: Date, knob: string, value: number, limit: number, msg: string): Promise<void> {
+  console.error(JSON.stringify({ lane: "mail-alerts", alert: "knob_out_of_range", knob, value, limit }));
+  try {
+    await db.prepare(MAIL_WARNING_SQL).bind(msg, now.toISOString()).run();
+  } catch (err) {
+    console.error(JSON.stringify({ lane: "mail-alerts", err: errText(err), step: "knob warning" }));
+  }
 }
 
 // The mail pass of one cron tick. The lists run in sequence on purpose: each
 // list is its own claim, reserve and result writes, and the count is bounded
-// by mail.alerts_lists_per_tick. A fault in one list is
-// logged and the pass goes on with the next list.
+// by mail.alerts_lists_per_tick. A fault in one list is logged and the pass
+// goes on with the next list. A provider 429/5xx stops the pass.
 export async function sendAlertEmails(env: Env, now: Date = new Date(), deps: AlertDeps = {}): Promise<AlertSummary> {
   const db = env.DB;
   const sum: AlertSummary = { lists: 0, emails: 0, rows: 0, capped: 0, send_errors: 0 };
   const k = await readKnobs(db);
+  // The alert cap must be below the total, or alert mail could take the
+  // reserve of key-confirmation mail. Nothing is claimed or sent.
+  if (k.caps.alertDay >= k.caps.day) {
+    await knobOutOfRange(db, now, "mail.alerts_daily_cap", k.caps.alertDay, k.caps.day, `alert mail stopped: settings mail.alerts_daily_cap (${k.caps.alertDay}) must be below mail.daily_send_cap (${k.caps.day})`);
+    return sum;
+  }
+  // The send timeout must end before the lease, or a slow send could outlive
+  // its claim and another tick could send the same rows.
+  const leaseMs = k.leaseSeconds * 1000;
+  if (k.sendTimeoutMs >= leaseMs) {
+    await knobOutOfRange(db, now, "mail.send_timeout_ms", k.sendTimeoutMs, leaseMs, `alert mail stopped: settings mail.send_timeout_ms (${k.sendTimeoutMs}) must be below mail.alerts_lease_seconds x 1000 (${leaseMs})`);
+    return sum;
+  }
   const { results } = await db.prepare(ALERT_LISTS_SQL).bind(now.toISOString(), k.listsPerTick).all<{ watchlist_id: string }>();
   if (results.length === 0) return sum;
 
   const dkim = providerSignsDkim(k.provider) ? null : resolveDkim(env.DKIM_PRIVATE_KEY, k.dkimDomain, k.dkimSelector);
-  const mailer = deps.mailer !== undefined ? deps.mailer : getMailer(env, k.provider, dkim?.state === "signed" ? dkim.config : null);
+  const mailer = deps.mailer !== undefined ? deps.mailer : getMailer(env, k.provider, dkim?.state === "signed" ? dkim.config : null, { timeoutMs: k.sendTimeoutMs });
   const unsubscribeKey = await loadUnsubscribeKey(env, "mail-alerts");
   if (!mailer || !unsubscribeKey) {
     // Nothing is claimed and nothing is sent: the rows wait 'pending'.
@@ -316,11 +504,14 @@ export async function sendAlertEmails(env: Env, now: Date = new Date(), deps: Al
     return sum;
   }
 
-  const c: ListCtx = { db, k, mailer, unsubscribeKey, now, sum };
+  const wallStart = Date.now();
+  const clock = deps.clock ?? (() => new Date(now.getTime() + (Date.now() - wallStart)));
+  const sleep = deps.sleep ?? ((ms: number) => scheduler.wait(ms));
+  const pass: PassCtx = { db, k, mailer, unsubscribeKey, clock, sleep, sum, pace: { sends: 0 } };
   for (const { watchlist_id } of results) {
     sum.lists += 1;
     try {
-      await mailList(c, watchlist_id);
+      if ((await mailList({ ...pass, now: clock() }, watchlist_id)) === "stop") break;
     } catch (err) {
       console.error(JSON.stringify({ lane: "mail-alerts", watchlist_id, err: errText(err) }));
     }

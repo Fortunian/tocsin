@@ -10,6 +10,8 @@ export const FAKE_FAIL_FROM = "fail@fake.test";
 const OUTBOX_TTL_SECONDS = 3600; // KV minimum is 60; a test outbox needs no more than an hour.
 
 const outboxKey = (to: string) => `mail:fake:${to}`;
+// TCS-139: keys the fake already accepted, so a repeat send dedups like the provider.
+const idemKey = (key: string) => `mail:fake:idem:${key}`;
 
 export type FakeOutboxEntry = MailMessage & ReturnType<typeof dkimFields>;
 
@@ -21,9 +23,11 @@ export class FakeMailer implements Mailer {
 
   async send(msg: MailMessage): Promise<void> {
     if (msg.from === FAKE_FAIL_FROM) throw new MailSendError(500, "fake failure");
+    if (msg.idempotencyKey && (await this.kv.get(idemKey(msg.idempotencyKey))) !== null) return;
     const box = await readFakeOutbox(this.kv, msg.to);
     box.push({ ...msg, ...dkimFields(this.dkim) });
     await this.kv.put(outboxKey(msg.to), JSON.stringify(box), { expirationTtl: OUTBOX_TTL_SECONDS });
+    if (msg.idempotencyKey) await this.kv.put(idemKey(msg.idempotencyKey), "1", { expirationTtl: OUTBOX_TTL_SECONDS });
   }
 }
 

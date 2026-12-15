@@ -9,6 +9,7 @@ import { noteDkimUnsigned, resolveDkim } from "../mail/dkim";
 import { getMailer, providerSignsDkim } from "../mail/send";
 import { refundSend, reserveSend } from "../mail/send-caps";
 import { sha256Hex, toHex } from "../middleware/auth";
+import { mailboxOf } from "../mail/mailbox";
 import { keysRateLimit } from "../middleware/ratelimit";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -97,8 +98,9 @@ async function sendConfirmLink(c: Ctx, purpose: Purpose): Promise<Response> {
   const hour = Math.floor(now / HOUR_MS);
   const day = new Date(now).toISOString().slice(0, 10);
   const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
-  // The send_counters windows (src/mail/send-caps.ts).
-  const windows = { ip: `ip:${ip}:${hour}`, email: `em:${await sha256Hex(email)}:${hour}`, day: `day:${day}` };
+  // The send_counters windows (src/mail/send-caps.ts). TCS-139: the per-email
+  // window counts the mailbox, so plus-aliases share one cap.
+  const windows = { ip: `ip:${ip}:${hour}`, email: `em:${await sha256Hex(mailboxOf(email))}:${hour}`, day: `day:${day}` };
   const db = c.env.DB;
   const kv = c.env.CURSORS;
 
