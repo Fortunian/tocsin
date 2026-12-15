@@ -74,6 +74,8 @@ A server product (catalog name or alias; unknown names are skipped as unknown_pr
 
 curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}' ${BASE}/v1/check
 
+Find a product name by prefix (public): curl "${BASE}/v1/products?q=ng"
+
 An OS package list (Alpine or Debian): the release plus the list text, from apk list --installed
 (Alpine) or dpkg-query -W -f='\${source:Package} \${Version}\\n' (Debian, source package names):
 
@@ -117,6 +119,7 @@ Tools:
 
 - tocsin_latest   newest advisories; filters ecosystem, min_severity, exploited_only, limit (1..100, default 10)
 - tocsin_check    which dependencies are affected; lockfile_name + lockfile_text, and/or runtimes {"node":"24.22.0"}
+- tocsin_stack_check  server products and versions, for example [{"product":"nginx","version":"1.25.3"}]; answers affected and unresolved
 - tocsin_get      one advisory by Tocsin id or CVE id
 - tocsin_watchlist_events  new events on a watch list; needs an API key
 

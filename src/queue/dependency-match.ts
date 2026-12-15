@@ -8,7 +8,8 @@
 // BEFORE the send; a lost send leaves the row pending and sweepDeliveries sends it.
 import { CHUNK_SIZE, lookupName } from "../check/candidates";
 import { goRuntimeView, isGoToolchainAdvisory, GO_RUNTIME } from "../check/go-runtime";
-import { matchAdvisory } from "../check/match";
+import { matchAdvisory, type Dependency } from "../check/match";
+import { PRODUCT_ECOSYSTEM, resolveProducts } from "../check/product";
 import { affectedItem, type AffectedItem } from "../check/run";
 import type { Env } from "../env";
 import { getSettingInt } from "../lib/settings";
@@ -155,13 +156,21 @@ export async function enqueueDependencyMatches(env: Env, now: Date): Promise<Dep
     for (const r of await env.DB.batch<{ id: string; doc_json: string }>(docReads)) {
       for (const row of r.results) docs.set(row.id, JSON.parse(row.doc_json) as Advisory);
     }
+    // Stored product rows (TCS-125) hold the catalog id; the comparator comes
+    // from the catalog row, read once per pass with the check's own resolver.
+    // A disabled or removed product has no comparator and matches nothing.
+    const productDeps: Dependency[] = [];
+    for (const { deps } of pairs.values()) for (const d of deps) if (d.dep_ecosystem === PRODUCT_ECOSYSTEM) productDeps.push({ ecosystem: d.dep_ecosystem, name: d.dep_name, version: d.version });
+    const comparators = new Map<string, string>();
+    if (productDeps.length > 0) for (const r of (await resolveProducts(env.DB, productDeps)).deps) if (r.comparator) comparators.set(r.name, r.comparator);
     const filters = new Map<string, WatchlistFilter>();
     for (const { a, listId, deps } of pairs.values()) {
       const doc = docs.get(a.id);
       if (!doc) continue;
       const affected: AffectedItem[] = [];
       for (const d of deps) {
-        const dep = { ecosystem: d.dep_ecosystem, name: d.dep_name, version: d.version };
+        const dep: Dependency = { ecosystem: d.dep_ecosystem, name: d.dep_name, version: d.version };
+        if (dep.ecosystem === PRODUCT_ECOSYSTEM) dep.comparator = comparators.get(dep.name);
         // A `go` runtime dependency reads a toolchain advisory through its runtime view.
         const view = d.ecosystem === GO_RUNTIME && isGoToolchainAdvisory(doc) ? goRuntimeView(doc) : doc;
         const r = matchAdvisory(dep, view);

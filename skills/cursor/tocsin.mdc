@@ -58,6 +58,7 @@ of `node`, `php`, `python`, `go`, `bun` and `deno`. It sends them to the Tocsin 
 
 - `npx tocsin latest [--ecosystem npm] [--since <cursor>]`: the newest advisories, one per line.
 - `npx tocsin watch`: print new advisories as they arrive (polls every 5 minutes).
+- `npx tocsin stack detect`, then `npx tocsin stack check`: check the server products here (nginx, postgres, redis, ...). Exit 3 means an item is unresolved, not clean.
 - `npx tocsin connect`: add the Tocsin MCP server to Claude Code, Cursor, Claude Desktop and Codex.
 
 `TOCSIN_API_KEY` (optional) is sent as a Bearer token. `TOCSIN_BASE_URL` points the CLI at

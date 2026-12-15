@@ -80,13 +80,13 @@ describe("POST /mcp (streamable HTTP)", () => {
     expect(info.version).toMatch(/^\d+\.\d+\.\d+/);
   });
 
-  it("tools/list lists exactly the four tools", async () => {
+  it("tools/list lists exactly the five tools", async () => {
     const { sid } = await session();
     const res = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": sid });
     expect(res.status).toBe(200);
     const msg = await readRpc(res, 2);
     const names = (msg.result!.tools as { name: string }[]).map((t) => t.name).sort();
-    expect(names).toEqual(["tocsin_check", "tocsin_get", "tocsin_latest", "tocsin_watchlist_events"]);
+    expect(names).toEqual(["tocsin_check", "tocsin_get", "tocsin_latest", "tocsin_stack_check", "tocsin_watchlist_events"]);
   });
 
   it("tools/call tocsin_get answers {human,data} as text and structuredContent", async () => {

@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { runCheck } from "./check.js";
 import { runConnect } from "./connect.js";
 import { runLatest, runWatch } from "./feed.js";
+import { runStack } from "./stack.js";
 import type { ExecResult, Io } from "./io.js";
 import { VERSION } from "./version.js";
 
@@ -26,6 +27,9 @@ Commands:
             --ecosystem <name>  --since <cursor>
             --upload   upload the lockfiles here to the key's default watch list and exit
             --email    mail alerts for the default watch list to this key's confirmed email and exit
+  stack detect          Find server products here (nginx, postgres, redis, ...) and write tocsin.stack.yml
+  stack check           Check the products in tocsin.stack.yml (--json); exit 3 if any is unresolved
+  stack watch --webhook <url>   Make a webhook watch list for tocsin.stack.yml
 
 Environment:
   TOCSIN_BASE_URL   API host (default https://tocsin.sh)
@@ -33,7 +37,7 @@ Environment:
   TOCSIN_MCP_URL    MCP server URL for connect (default https://mcp.tocsin.sh/mcp)
 
 Exit codes: 0 ok or clean, 1 affected (check) or a failed edit (connect),
-2 usage error, 3 the API call failed.`;
+2 usage error, 3 the API call failed or a stack item is unresolved.`;
 
 type Options = NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
@@ -56,6 +60,7 @@ const VERBS: Record<string, { options: Options; run: (io: Io, values: Record<str
     options: { ecosystem: { type: "string" }, since: { type: "string" }, limit: { type: "string" }, json: { type: "boolean" } },
     run: runLatest,
   },
+  stack: { options: { json: { type: "boolean" }, webhook: { type: "string" } }, run: (io, values) => runStack(io, values, values._sub as string | undefined) },
   watch: { options: { ecosystem: { type: "string" }, since: { type: "string" }, upload: { type: "boolean" }, email: { type: "boolean" } }, run: runWatch },
 };
 
@@ -80,6 +85,8 @@ export async function main(io: Io): Promise<number> {
     return 2;
   }
   let values: Record<string, unknown>;
+  // `stack` takes a subcommand: the first word after it.
+  const sub = verb === "stack" && rest[0] !== undefined && !rest[0].startsWith("-") ? rest.shift() : undefined;
   try {
     const parsed = parseArgs({ args: rest, options: { ...spec.options, help: { type: "boolean", short: "h" } }, strict: true, allowPositionals: false });
     values = parsed.values;
@@ -91,7 +98,7 @@ export async function main(io: Io): Promise<number> {
     io.out(USAGE);
     return 0;
   }
-  return spec.run(io, values);
+  return spec.run(io, sub === undefined ? values : { ...values, _sub: sub });
 }
 
 /** The real io: process, global fetch, child_process. The only place the CLI touches them. */

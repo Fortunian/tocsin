@@ -12,6 +12,7 @@ import events from "./routes/events";
 import health from "./routes/health";
 import internalImport from "./routes/internal-import";
 import keys from "./routes/keys";
+import products from "./routes/products";
 import site from "./routes/site";
 import sitemap from "./routes/sitemap";
 import socialReplay from "./routes/social-replay";
@@ -45,6 +46,7 @@ app.use("/v1/keys/*", authIpRateLimit);
 app.use("/v1/watchlists/*", authIpRateLimit);
 app.use("/v1/unsubscribe", authIpRateLimit);
 app.route("/v1/keys", keys);
+app.route("/v1/products", products);
 app.route("/v1/watchlists", watchlists);
 // Alert mail unsubscribe link (TCS-126): GET confirm page, form POST sets delivery to poll.
 app.route("/v1/unsubscribe", unsubscribe);

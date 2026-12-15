@@ -198,6 +198,31 @@ The stored set does not change `GET /v1/watchlists/{id}/events`: a polled list s
 
 From a project directory, `npx tocsin watch --upload` uploads the lockfiles there to your key's watch list named `default` and makes that list (polled) when it does not exist. Set it to webhook delivery with `PATCH /v1/watchlists/{id}`. `npx tocsin watch` then prints `watching N dependencies, last delivery at ...` before it polls.
 
+### Watch a server stack
+
+Watch the server products you run (nginx, PostgreSQL, Redis, OpenSSL, ...) and get a webhook when a new advisory affects one.
+
+1. Find the product names with `GET /v1/products?q=<prefix>`: public, no key. The answer is `{"q", "products": [{"id", "display_name", "family"}]}`, enabled catalog products whose name starts with the prefix, at most 100 (`products.search_page_cap`), with an `ETag` (304 on `If-None-Match`).
+2. Send `POST /v1/watchlists/{id}/stack` with JSON `{"items": [{"product": "nginx", "version": "1.25.3"}], "os": {"release": "debian 12", "packages": ["openssl 3.0.13-1~deb12u1"]}}` (`os` is optional), or a multipart upload with one field named `tocsin.stack.yml`.
+3. The answer is the `/v1/check` result plus `watchlist_id`, `items` (the stored count) and `unresolved`: every product the catalog does not know, and OS lines of an OS other than Debian or Alpine. An unresolved item is not watched and is never a clean result. A stack with no known item answers 400 and keeps the stored set.
+4. The upload replaces the list's stored set (lockfile and stack items share one set) and the match runs as for a lockfile, with the same 30-day rule from the upload time. The first stack upload to a list with no stored set and no `min_severity` sets `min_severity` to `high`.
+
+The free plan stores up to 500 stack items per list (the plan row's `max_stack_items`). Over it, the answer is 413 `{"error": "stack item limit reached", "max_stack_items": 500, "items": <count>}` and nothing is stored.
+
+`tocsin.stack.yml`:
+
+```
+items:
+  - product: "nginx"
+    version: "1.25.3"
+os:
+  release: "debian 12"
+  packages:
+    - "openssl 3.0.13-1~deb12u1"
+```
+
+From a server, `npx tocsin stack detect` runs `nginx -v`, `postgres --version`, `redis-server --version`, `openssl version`, `ssh -V`, `haproxy -v`, `mysqld --version` and `docker --version` and writes `tocsin.stack.yml` with what it finds. `npx tocsin stack check` checks the file (exit 0 clean, 1 affected, 3 unresolved or a failed call). `npx tocsin stack watch --webhook <url>` makes a webhook watch list, uploads the file and prints the webhook secret once.
+
 ## Email delivery
 
 A watch list can mail its alerts instead of a POST. Email alerts are free.

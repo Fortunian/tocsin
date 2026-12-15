@@ -128,7 +128,7 @@ npm test
 ## Layout
 
 - `src/` the main worker: feed, check, status, site routes, cron ingest (`src/ingest/` holds one file per source).
-- `workers/mcp/` the remote MCP server. Tools: `tocsin_latest`, `tocsin_check`, `tocsin_get`, `tocsin_watchlist_events`. Run it locally with `npx wrangler dev -c workers/mcp/wrangler.toml`.
+- `workers/mcp/` the remote MCP server. Tools: `tocsin_latest`, `tocsin_check`, `tocsin_stack_check`, `tocsin_get`, `tocsin_watchlist_events`. Run it locally with `npx wrangler dev -c workers/mcp/wrangler.toml`.
 - `packages/cli/` the `tocsin` npm package (Node 20+, no runtime dependencies).
 - `action/` the GitHub Action (`Fortunian/tocsin/action@v1`). `.github/workflows/release.yml` moves the `v1` tag (manual dispatch).
 - `skills/tocsin/SKILL.md` the agent skill that `connect` installs.
