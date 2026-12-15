@@ -59,6 +59,8 @@ const RUNTIME_SOURCES: Record<string, string> = {
   python: "python-runtime",
   deno: "deno-runtime",
   bun: "bun-runtime",
+  // Product checks (TCS-124) read cvelist; coverage starts at its delta cursor seed.
+  product: "cvelist",
 };
 
 export function coverageOwner(ecosystem: string): CoverageOwner {

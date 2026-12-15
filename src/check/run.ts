@@ -50,14 +50,29 @@ const groupKey = (ecosystem: string, component: string) => {
 export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped: object[]): Promise<CheckResult> {
   const skipped: object[] = [...parseSkipped];
   const checkedDeps: Dependency[] = [];
+  // Product dependencies (TCS-124): the catalog id and comparator per checked dependency.
+  const products = new Map<Dependency, { id: string; comparator: string }>();
+  const productDeps = deps.filter((d) => d.ecosystem === PRODUCT_ECOSYSTEM);
+  const resolved = productDeps.length > 0 ? await resolveProducts(db, productDeps.map((d) => d.name)) : new Map();
   for (const dep of deps) {
-    if (supportsEcosystem(dep.ecosystem)) checkedDeps.push(dep);
+    if (dep.ecosystem === PRODUCT_ECOSYSTEM) {
+      const p = resolved.get(productAlias(dep.name));
+      if (!p) skipped.push({ dependency: dep, reason: "unknown_product" });
+      else {
+        checkedDeps.push(dep);
+        products.set(dep, p);
+      }
+    } else if (supportsEcosystem(dep.ecosystem)) checkedDeps.push(dep);
     else skipped.push({ dependency: dep, reason: "unsupported_ecosystem" });
   }
+  const lookupDep = (d: Dependency): Dependency => {
+    const p = products.get(d);
+    return p ? { ...d, name: p.id } : d;
+  };
 
   // The cursor read goes first in the batch, so feed_cursor is never past an
   // advisory this check did not see.
-  const { exact, pypi } = candidateKeys(checkedDeps);
+  const { exact, pypi } = candidateKeys(checkedDeps.map(lookupDep));
   const stmts = [db.prepare(FEED_CURSOR_SQL)];
   for (const [sql, keys] of [[CANDIDATE_SQL, exact], [PYPI_CANDIDATE_SQL, pypi]] as const) {
     for (let i = 0; i < keys.length; i += CHUNK_SIZE) {
@@ -95,11 +110,13 @@ export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped:
 
   const affected: AffectedItem[] = [];
   for (const dep of checkedDeps) {
-    const candidates = byKey.get(groupKey(dep.ecosystem, dep.name)) ?? [];
+    const product = products.get(dep);
+    const key = lookupDep(dep);
+    const candidates = byKey.get(groupKey(key.ecosystem, key.name)) ?? [];
     const skippedIds = new Map<string, string[]>();
     let hit = false;
     for (const a of candidates) {
-      const r = matchAdvisory(dep, a);
+      const r = product ? matchAdvisory(key, a, { comparator: product.comparator }) : matchAdvisory(dep, a);
       if (r.affected) {
         hit = true;
         affected.push(affectedItem(dep, a, r));
@@ -142,6 +159,32 @@ export function affectedItem(dep: Dependency, a: Advisory, r: MatchResult): Affe
     action: matchAction(a, r.fixed_in),
     url: a.sources[0].url,
   };
+}
+
+export const PRODUCT_ECOSYSTEM = "product";
+
+// One read for every product name: product_aliases primary key (alias) plus
+// product_catalog primary key (id) (tests/routes/check-plan.tcs-124.test.ts).
+export const PRODUCT_RESOLVE_SQL =
+  "SELECT a.alias, c.id, c.comparator FROM product_aliases a JOIN product_catalog c ON c.id = a.product_id " +
+  "WHERE a.alias IN (SELECT value FROM json_each(?)) AND c.enabled = 1";
+
+/** The alias form of a product name: trimmed and lowercased, as stored in product_aliases. */
+export function productAlias(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+async function resolveProducts(db: D1Database, names: string[]): Promise<Map<string, { id: string; comparator: string }>> {
+  const aliases = [...new Set(names.map(productAlias))];
+  const out = new Map<string, { id: string; comparator: string }>();
+  for (let i = 0; i < aliases.length; i += CHUNK_SIZE) {
+    const { results } = await db
+      .prepare(PRODUCT_RESOLVE_SQL)
+      .bind(JSON.stringify(aliases.slice(i, i + CHUNK_SIZE)))
+      .all<{ alias: string; id: string; comparator: string }>();
+    for (const r of results) out.set(r.alias, { id: r.id, comparator: r.comparator });
+  }
+  return out;
 }
 
 function addCandidate(byKey: Map<string, Advisory[]>, a: Advisory): void {

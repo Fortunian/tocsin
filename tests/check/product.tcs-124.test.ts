@@ -93,3 +93,47 @@ describe("comparator dotted (TCS-124)", async () => {
     expect(matchAdvisory(dep, adv, { comparator: "nope" }).skipped).toBe("unsupported_ecosystem");
   });
 });
+
+describe("POST /v1/check with ecosystem product (TCS-124)", async () => {
+  const { exports } = await import("cloudflare:workers");
+  const { seed, idFor } = await import("../routes/seed.tcs-3");
+
+  async function post(deps: object[]): Promise<{ affected: { advisory_id: string; fixed_in: string | null }[]; skipped: { reason: string }[]; coverage: { ecosystem: string; since: string | null; complete: boolean }[] }> {
+    const res = await exports.default.fetch("https://tocsin.test/v1/check", {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.124" },
+      body: JSON.stringify({ dependencies: deps }),
+    });
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+
+  async function seedPostgres(n: number): Promise<string> {
+    const id = idFor("P124", n);
+    const [doc] = await seed([{ id, cursor: 9_000_000 + n, ecosystem: "product", component: "postgresql:postgresql" }]);
+    doc.affected = [{ introduced: "16.0", fixed: "16.5" }] as never;
+    doc.fixed_versions = [];
+    await env.DB.prepare("UPDATE advisories SET doc_json = ? WHERE id = ?").bind(JSON.stringify(doc), id).run();
+    return id;
+  }
+
+  it("resolves the alias postgres and returns the fixed version of an affected version", async () => {
+    const id = await seedPostgres(1);
+    const out = await post([{ ecosystem: "product", name: "Postgres", version: "16.2" }]);
+    expect(out.affected).toEqual([expect.objectContaining({ advisory_id: id, fixed_in: "16.5" })]);
+    expect(out.coverage).toEqual([{ ecosystem: "product", since: "2026-12-15T03:26:44.333Z", complete: true }]);
+  });
+
+  it("does not return the advisory for the fixed version", async () => {
+    await seedPostgres(2);
+    const out = await post([{ ecosystem: "product", name: "postgres", version: "16.5" }]);
+    expect(out.affected).toEqual([]);
+    expect(out.skipped).toEqual([]);
+  });
+
+  it("skips an unknown product with reason unknown_product", async () => {
+    const out = await post([{ ecosystem: "product", name: "NoSuchProduct", version: "1.0" }]);
+    expect(out.affected).toEqual([]);
+    expect(out.skipped).toEqual([expect.objectContaining({ reason: "unknown_product" })]);
+  });
+});
