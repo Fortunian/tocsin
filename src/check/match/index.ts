@@ -3,6 +3,7 @@
 import { baseEcosystem, RELEASE_SCOPED } from "../../ingest/osv";
 import type { Advisory } from "../../schema/advisory";
 import { apkComparator } from "./apk";
+import { fortiosComparator, iosxeComparator, panosComparator } from "./appliance";
 import { cargoComparator } from "./cargo";
 import { composerComparator } from "./composer";
 import { dottedComparator } from "./dotted";
@@ -42,6 +43,9 @@ const COMPARATORS: Record<string, Comparator> = {
   Alpine: apkComparator,
   Debian: dpkgComparator,
   dotted: dottedComparator,
+  fortios: fortiosComparator,
+  iosxe: iosxeComparator,
+  panos: panosComparator,
 };
 
 // The ecosystem of vendor-product advisories. Its comparator comes from the
@@ -49,7 +53,7 @@ const COMPARATORS: Record<string, Comparator> = {
 const PRODUCT = "product";
 
 // Comparator names that are not ecosystems: a product_catalog row names them.
-const COMPARATOR_ONLY: ReadonlySet<string> = new Set(["dotted"]);
+const COMPARATOR_ONLY: ReadonlySet<string> = new Set(["dotted", "fortios", "iosxe", "panos"]);
 
 /** Every ecosystem name the matcher has rules for, plus "product" (TCS-124). */
 export function comparatorEcosystems(): string[] {
