@@ -2,7 +2,7 @@ import type { Freshness } from "../../site/freshness";
 import type { LatestRow } from "../../site/landing";
 import type { StatusData, StatusSource } from "../../site/status";
 import type { Env } from "../env";
-import { byEcosystem, coverageFor, heldFrom, nodeHoldStatement } from "../check/coverage";
+import { byEcosystem, coverageFor, heldFrom, nodeHoldStatement, coverageOwner, productCoverage, type Coverage } from "../check/coverage";
 import { RUNTIMES } from "../check/parsers/runtimes";
 import { LEDGER_TABLES, ledgerSql, toLedgerCounts, type LedgerRow } from "../ingest/ledgers";
 import { OSV_CONFIG_SQL, readConfig } from "../ingest/osv";
@@ -21,14 +21,36 @@ const DEFAULT_TTL = 60;
 // KV refuses an expirationTtl below 60 seconds.
 const MIN_TTL = 60;
 
+// last_index_at, last_index_entries: the last good index read of a vendor
+// CSAF source (TCS-138); null for every other source.
 export const STATUS_SOURCES_SQL =
-  "SELECT id, kind, last_run_at, last_ok_at, last_error, last_warning, coverage_since FROM sources WHERE enabled = 1 ORDER BY id";
+  "SELECT id, kind, last_run_at, last_ok_at, last_error, last_warning, coverage_since, last_index_at, last_index_entries FROM sources WHERE enabled = 1 ORDER BY id";
 // Coverage (TCS-32): backfill has one row per OSV ecosystem and sources one row
 // per source, so both are small bounded reads.
 // live_stored, live_skipped and live_counted_at: the daily OSV coverage count (TCS-111).
 export const STATUS_BACKFILL_SQL =
   "SELECT ecosystem, coverage_since, done_at, imported, unchanged, skipped, live_stored, live_skipped, live_counted_at, live_missing, live_missing_sample FROM backfill";
 export const STATUS_CURSOR_SQL = "SELECT MAX(cursor) AS cursor FROM advisories";
+// The history state of each enabled catalog product (TCS-138). product_catalog
+// holds under 200 reference rows (migrations/0039), so this is a small bounded
+// read, like the sources read (tests/routes/status-product-coverage.tcs-138.test.ts).
+export const PRODUCT_HISTORY_SQL = "SELECT id, history_complete, coverage_since FROM product_catalog WHERE enabled = 1 ORDER BY id";
+
+// One product of /v1/status product_coverage: the same rule as the `product`
+// entries of /v1/check (productCoverage in src/check/coverage.ts).
+export type ProductCoverageRow = Required<Pick<Coverage, "product">> & Pick<Coverage, "since" | "complete">;
+
+// The JSON status: StatusData plus the TCS-138 fields. The HTML /status page
+// reads only StatusData.
+export interface StatusSourceWithIndex extends StatusSource {
+  last_index_at: string | null;
+  last_index_entries: number | null;
+}
+export interface ApiStatusData extends StatusData {
+  sources: StatusSourceWithIndex[];
+  // Only from loadStatus({ coverage: true }).
+  product_coverage?: ProductCoverageRow[];
+}
 
 // The landing page data, cached as one KV value under LATEST_KEY (TCS-35).
 export interface Home {
@@ -152,11 +174,12 @@ function missingSample(raw: string | null): { id: string; cause: string }[] | nu
 // table (LEDGER_TABLES), attached to its source when that source is enabled.
 // With `coverage: true` the batch also reads the backfill rows and the osv
 // config, for one coverage row per enabled OSV ecosystem and per runtime, and
-// the node-runtime pre-announcement hold (TCS-109).
+// the node-runtime pre-announcement hold (TCS-109), and the history state of
+// each enabled catalog product as `product_coverage` (TCS-138).
 // Home and the badge call it without the options and make neither read.
-export async function loadStatus(db: D1Database, opts: { ledger?: boolean; coverage?: boolean } = {}): Promise<StatusData> {
+export async function loadStatus(db: D1Database, opts: { ledger?: boolean; coverage?: boolean } = {}): Promise<ApiStatusData> {
   const ledgers = opts.ledger ? Object.entries(LEDGER_TABLES) : [];
-  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL), nodeHoldStatement(db, new Date())] : [];
+  const coverageStmts = opts.coverage ? [db.prepare(STATUS_BACKFILL_SQL), db.prepare(OSV_CONFIG_SQL), nodeHoldStatement(db, new Date()), db.prepare(PRODUCT_HISTORY_SQL)] : [];
   const [sources, cursor, ...rest] = await db.batch([
     db.prepare(STATUS_SOURCES_SQL),
     db.prepare(STATUS_CURSOR_SQL),
@@ -165,14 +188,14 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
   ]);
   const counts = rest.slice(0, ledgers.length);
   const max = (cursor.results[0] as { cursor: number | null } | undefined)?.cursor ?? null;
-  const list = sources.results as unknown as StatusSource[];
+  const list = sources.results as unknown as StatusSourceWithIndex[];
   ledgers.forEach(([id], i) => {
     const s = list.find((x) => x.id === id);
     if (s) s.ledger = toLedgerCounts(counts[i].results as unknown as LedgerRow[]);
   });
-  const data: StatusData = { sources: list, cursor: max === null ? 0 : max };
+  const data: ApiStatusData = { sources: list, cursor: max === null ? 0 : max };
   if (opts.coverage) {
-    const [backfillRes, cfgRes, holdRes] = rest.slice(ledgers.length);
+    const [backfillRes, cfgRes, holdRes, productRes] = rest.slice(ledgers.length);
     const backfill = backfillRes.results as unknown as { ecosystem: string; coverage_since: string | null; done_at: string | null; imported: number; unchanged: number; skipped: number; live_stored: number | null; live_skipped: number | null; live_counted_at: string | null; live_missing: number | null; live_missing_sample: string | null }[];
     const cfgRow = cfgRes.results[0] as { config_json: string } | undefined;
     let osvEcosystems: string[];
@@ -210,6 +233,13 @@ export async function loadStatus(db: D1Database, opts: { ledger?: boolean; cover
       })),
       ...coverageFor([...RUNTIMES], rows).map((c) => ({ ...c, imported: null, skipped: null, live_stored: null, live_skipped: null, live_counted_at: null, live_missing: null, live_missing_sample: null })),
     ];
+    // history_complete absent or 0 is incomplete (never `?? 1`).
+    const products = (productRes.results as { id: string; history_complete: number | null; coverage_since: string | null }[]).map((p) => ({
+      product: p.id,
+      complete: p.history_complete === 1,
+      since: p.coverage_since ?? null,
+    }));
+    data.product_coverage = productCoverage(products, list.find((s) => s.id === coverageOwner("product").key)).map((c) => ({ product: c.product ?? "", since: c.since, complete: c.complete }));
   }
   return data;
 }
