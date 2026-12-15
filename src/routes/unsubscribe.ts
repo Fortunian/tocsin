@@ -31,9 +31,12 @@ async function valid(c: Ctx, list: string, token: string): Promise<boolean | nul
   return verifyUnsubscribeToken(key, list, token);
 }
 
+// TCS-139: the confirm page sends Referrer-Policy: no-referrer, so a browser
+// posts its form with `Origin: null`. That is no origin, not a foreign one:
+// the signed token is the authority. A real foreign origin stays 403.
 function crossOrigin(c: Ctx): boolean {
   const origin = c.req.header("Origin");
-  return origin !== undefined && origin !== new URL(c.req.url).origin;
+  return origin !== undefined && origin !== "null" && origin !== new URL(c.req.url).origin;
 }
 
 unsubscribe.get("/", async (c) => {
@@ -61,6 +64,12 @@ unsubscribe.post(
       token = typeof form.token === "string" ? form.token : "";
     } catch {
       return c.html(renderUnsubscribeBadLinkPage(), 400, PAGE_HEADERS);
+    }
+    // TCS-139: an RFC 8058 one-click POST (body `List-Unsubscribe=One-Click`)
+    // goes to the List-Unsubscribe URL, so list and token are in the query.
+    if (list === "" && token === "") {
+      list = c.req.query("list") ?? "";
+      token = c.req.query("token") ?? "";
     }
     const ok = await valid(c, list, token);
     if (ok === null) return jsonUtf8(c, { error: "unsubscribe is not configured" }, 503, PAGE_HEADERS);

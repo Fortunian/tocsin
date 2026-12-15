@@ -62,6 +62,21 @@ export const GET_WATCHLIST_SQL = `SELECT id, name, filter_json, cursor, delivery
 export const RESUME_WATCHLIST_SQL = `UPDATE watchlists SET paused_at = NULL, consecutive_failures = 0
   WHERE id = ? AND key_id = ? RETURNING id, consecutive_failures, paused_at, last_delivery_at, last_delivery_code`;
 
+// TCS-139 item 4: a change of delivery to email (PATCH, or a re-enable after
+// an unsubscribe) starts the list at the feed head, so it never mails its
+// backlog. Both run before the delivery UPDATE in one batch, and both are
+// guarded by the key and by `delivery <> 'email'`: email -> email changes
+// nothing, and another key's list is never touched. ?1 list id, ?2 key id.
+// The pending rows left from webhook mode or from before an unsubscribe are
+// old advisories: they become skipped (idx_deliveries_watchlist_status_next_at).
+// ?3 now.
+export const EMAIL_SWITCH_SKIP_SQL = `UPDATE deliveries SET status = 'skipped', next_at = ?3, last_error = 'delivery_changed'
+  WHERE watchlist_id = ?1 AND status = 'pending'
+  AND EXISTS (SELECT 1 FROM watchlists WHERE id = ?1 AND key_id = ?2 AND delivery <> 'email')`;
+// The cursor only moves forward (MAX), so an event already read stays read.
+export const EMAIL_SWITCH_CURSOR_SQL = `UPDATE watchlists SET cursor = MAX(cursor, (SELECT COALESCE(MAX(cursor), 0) FROM advisories))
+  WHERE id = ?1 AND key_id = ?2 AND delivery <> 'email'`;
+
 const WEBHOOKS_OFF = { error: "webhooks not enabled for this plan" };
 
 // The two stored forms of a new webhook secret: [webhook_secret,
@@ -168,11 +183,20 @@ watchlists.patch("/:id", capBody, async (c) => {
   const secret = parsed.value.delivery === "webhook" ? newWebhookSecret() : null;
   const [plain, sealed] = await storedSecret(c.env, id, secret);
   // A new delivery setting starts with a clean health record (no pause).
-  const res = await c.env.DB.prepare(
-    "UPDATE watchlists SET delivery = ?, webhook_url = ?, webhook_secret = ?, webhook_secret_enc = ?, paused_at = NULL, consecutive_failures = 0 WHERE id = ? AND key_id = ?",
-  )
-    .bind(parsed.value.delivery, parsed.value.webhook_url, plain, sealed, id, keyId)
-    .run();
+  const db = c.env.DB;
+  const update = db
+    .prepare(
+      "UPDATE watchlists SET delivery = ?, webhook_url = ?, webhook_secret = ?, webhook_secret_enc = ?, paused_at = NULL, consecutive_failures = 0 WHERE id = ? AND key_id = ?",
+    )
+    .bind(parsed.value.delivery, parsed.value.webhook_url, plain, sealed, id, keyId);
+  // One transaction. A switch to email first skips the old pending rows and
+  // moves the cursor to the feed head (both no-ops for email -> email).
+  const stmts =
+    parsed.value.delivery === "email"
+      ? [db.prepare(EMAIL_SWITCH_SKIP_SQL).bind(id, keyId, new Date().toISOString()), db.prepare(EMAIL_SWITCH_CURSOR_SQL).bind(id, keyId), update]
+      : [update];
+  const results = await db.batch(stmts);
+  const res = results[results.length - 1];
   if (res.meta.changes === 0) return answer(c, { error: "not found" }, 404);
   const hook = secret ? { webhook_url: parsed.value.webhook_url, webhook_secret: secret } : { webhook_url: null };
   return answer(c, { id, delivery: parsed.value.delivery, ...hook });

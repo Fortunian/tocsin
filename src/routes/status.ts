@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { jsonUtf8 } from "../lib/http";
 import { loadStatus } from "../site/data";
+import { loadMailStatus } from "../mail/status";
 import { loadSocialStatus } from "../social/status";
 
 // Product coverage (TCS-129): one row per enabled catalog product, with 1 when
@@ -18,14 +19,16 @@ export async function loadProductCoverage(db: D1Database): Promise<{ enabled: nu
 
 const status = new Hono<{ Bindings: Env }>();
 
-// The social block (TCS-106) and the product block (TCS-129) are read in parallel with the sources and coverage.
+// The social block (TCS-106), the product block (TCS-129) and the mail block
+// (TCS-139) are read in parallel with the sources and coverage.
 status.get("/", async (c) => {
-  const [data, social, products] = await Promise.all([
+  const [data, social, products, mail] = await Promise.all([
     loadStatus(c.env.DB, { ledger: true, coverage: true }),
     loadSocialStatus(c.env.DB, new Date()),
     loadProductCoverage(c.env.DB),
+    loadMailStatus(c.env.DB),
   ]);
-  return jsonUtf8(c, { ...data, social, products }, 200, { "Cache-Control": "no-cache" });
+  return jsonUtf8(c, { ...data, social, products, mail }, 200, { "Cache-Control": "no-cache" });
 });
 
 export default status;

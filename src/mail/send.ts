@@ -12,6 +12,11 @@ export interface MailMessage {
   from: string;
   subject: string;
   text: string;
+  // TCS-139: extra mail headers (List-Unsubscribe). Absent: the request is as before.
+  headers?: Record<string, string>;
+  // TCS-139: the provider dedups a send with a key it already accepted.
+  // Resend only (ASSUMPTION A4: MailChannels documents none).
+  idempotencyKey?: string;
 }
 
 export interface Mailer {
@@ -20,10 +25,38 @@ export interface Mailer {
 }
 
 export class MailSendError extends Error {
-  constructor(readonly status: number, detail = "") {
+  // code: the vendor error name (Resend JSON `name`), kept out of the message.
+  constructor(readonly status: number, detail = "", readonly code?: string) {
     super(`mail provider answered ${status}${detail ? `: ${detail}` : ""}`);
     this.name = "MailSendError";
   }
+}
+
+// TCS-139. What a failed send means for the caller:
+// - transient: the provider did not take it (429, >= 500, Resend 409 concurrent_idempotent_requests); retry later.
+// - already_sent: Resend 409 invalid_idempotent_request: the key was used for an accepted mail.
+// - ambiguous: no answer (abort, timeout, network); the provider may have accepted it.
+// - rejected: any other answer; the message itself is refused.
+export type MailErrorClass = "transient" | "already_sent" | "ambiguous" | "rejected";
+
+export function classifyMailError(err: unknown): MailErrorClass {
+  if (err instanceof MailSendError) {
+    if (err.status === 429 || err.status >= 500) return "transient";
+    if (err.status === 409 && err.code === "concurrent_idempotent_requests") return "transient";
+    if (err.status === 409 && err.code === "invalid_idempotent_request") return "already_sent";
+    return "rejected";
+  }
+  if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError" || err.name === "TypeError")) return "ambiguous";
+  return "rejected";
+}
+
+export interface MailerOptions {
+  // Fetch timeout in ms (settings row mail.send_timeout_ms, read by the caller). Absent: no timeout.
+  timeoutMs?: number;
+}
+
+export function timeoutSignal(timeoutMs: number | undefined): { signal?: AbortSignal } {
+  return timeoutMs !== undefined && timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {};
 }
 
 const MAILCHANNELS_SEND_URL = "https://api.mailchannels.net/tx/v1/send";
@@ -37,10 +70,12 @@ export class MailChannelsMailer implements Mailer {
     private readonly apiKey: string,
     private readonly dryRun = false,
     private readonly dkim: DkimConfig | null = null,
+    private readonly timeoutMs?: number,
   ) {}
 
   async send(msg: MailMessage): Promise<void> {
     const res = await fetch(this.dryRun ? `${MAILCHANNELS_SEND_URL}?dry-run=true` : MAILCHANNELS_SEND_URL, {
+      ...timeoutSignal(this.timeoutMs),
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Api-Key": this.apiKey },
       body: JSON.stringify({
@@ -48,6 +83,7 @@ export class MailChannelsMailer implements Mailer {
         from: { email: msg.from },
         subject: msg.subject,
         content: [{ type: "text/plain", value: msg.text }],
+        ...(msg.headers ? { headers: msg.headers } : {}),
       }),
     });
     if (!res.ok) throw new MailSendError(res.status, (await res.text().catch(() => "")).slice(0, 200));
@@ -75,10 +111,11 @@ export function getMailer(
   env: Pick<Env, "CURSORS" | "MAIL_TRANSPORT" | "MAILCHANNELS_API_KEY" | "RESEND_API_KEY">,
   provider: string,
   dkim: DkimConfig | null = null,
+  opts: MailerOptions = {},
 ): Mailer | null {
   if (!PROVIDERS.has(provider)) return null;
   if (env.MAIL_TRANSPORT === "fake") return new FakeMailer(env.CURSORS, providerSignsDkim(provider) ? null : dkim);
-  if (provider === "resend" && env.RESEND_API_KEY) return new ResendMailer(env.RESEND_API_KEY);
-  if (provider === "mailchannels" && env.MAILCHANNELS_API_KEY) return new MailChannelsMailer(env.MAILCHANNELS_API_KEY, false, dkim);
+  if (provider === "resend" && env.RESEND_API_KEY) return new ResendMailer(env.RESEND_API_KEY, opts.timeoutMs);
+  if (provider === "mailchannels" && env.MAILCHANNELS_API_KEY) return new MailChannelsMailer(env.MAILCHANNELS_API_KEY, false, dkim, opts.timeoutMs);
   return null;
 }
