@@ -17,6 +17,7 @@ import { COVERAGE_SQL, SOURCE_COVERAGE_SQL, coverageFor, heldFrom, nodeHoldState
 import { goRuntimeView, isGoToolchainAdvisory, needsGoToolchainRows } from "./go-runtime";
 import { matchAdvisory, supportsEcosystem, type MatchResult } from "./match";
 import type { Dependency } from "./parsers";
+import { PRODUCT_ECOSYSTEM, resolveProducts } from "./product";
 
 export interface AffectedItem {
   dependency: Dependency;
@@ -50,8 +51,11 @@ const groupKey = (ecosystem: string, component: string) => {
 export async function runCheck(db: D1Database, deps: Dependency[], parseSkipped: object[]): Promise<CheckResult> {
   const skipped: object[] = [...parseSkipped];
   const checkedDeps: Dependency[] = [];
-  for (const dep of deps) {
-    if (supportsEcosystem(dep.ecosystem)) checkedDeps.push(dep);
+  // Product names resolve to their catalog id first (TCS-124): one indexed read.
+  const products = await resolveProducts(db, deps);
+  for (const dep of products.unknown) skipped.push({ dependency: dep, reason: "unknown_product" });
+  for (const dep of products.deps) {
+    if (dep.ecosystem === PRODUCT_ECOSYSTEM || supportsEcosystem(dep.ecosystem)) checkedDeps.push(dep);
     else skipped.push({ dependency: dep, reason: "unsupported_ecosystem" });
   }
 

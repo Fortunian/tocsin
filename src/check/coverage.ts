@@ -59,6 +59,8 @@ const RUNTIME_SOURCES: Record<string, string> = {
   python: "python-runtime",
   deno: "deno-runtime",
   bun: "bun-runtime",
+  // Vendor products (TCS-124) are read from the cvelist delta.
+  product: "cvelist",
 };
 
 export function coverageOwner(ecosystem: string): CoverageOwner {

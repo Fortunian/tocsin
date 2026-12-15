@@ -80,3 +80,48 @@ describe("dotted comparator (TCS-124 T5)", async () => {
     expect(matchAdvisory({ ...dep, comparator: undefined }, advisory).skipped).toBe("unsupported_ecosystem");
   });
 });
+
+describe("POST /v1/check with ecosystem product (TCS-124 T6)", async () => {
+  const { exports } = await import("cloudflare:workers");
+  const { seed, idFor } = await import("../routes/seed.tcs-3");
+  const ADV = idFor("P124", 1);
+
+  async function check(ip: string, dependencies: unknown[]) {
+    const res = await exports.default.fetch("https://tocsin.test/v1/check", {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({ dependencies }),
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as {
+      checked: number;
+      affected: { advisory_id: string; fixed_in: string | null; dependency: { name: string } }[];
+      skipped: { reason: string; dependency?: { name: string } }[];
+      coverage: { ecosystem: string; since: string | null; complete: boolean }[];
+    };
+  }
+
+  it("resolves the alias postgres and returns the fixed version for an affected version", async () => {
+    await seed([{ id: ADV, cursor: 1_240_001, ecosystem: "product", component: "postgresql:postgresql" }]);
+    await env.DB.prepare("UPDATE advisories SET doc_json = json_set(doc_json, '$.affected', json('[{\"introduced\":\"16.0\",\"fixed\":\"16.5\"}]')) WHERE id = ?")
+      .bind(ADV)
+      .run();
+    const r = await check("192.0.2.124", [{ ecosystem: "product", name: "Postgres", version: "16.2" }]);
+    expect(r.checked).toBe(1);
+    expect(r.affected.map((a) => [a.advisory_id, a.fixed_in])).toEqual([[ADV, "16.5"]]);
+    const cov = r.coverage.find((c) => c.ecosystem === "product");
+    expect(cov?.since).toBe("2026-12-15T03:26:44.333Z");
+    expect(cov?.complete).toBe(true);
+  });
+
+  it("does not return the advisory for the fixed version", async () => {
+    const r = await check("192.0.2.125", [{ ecosystem: "product", name: "postgres", version: "16.5" }]);
+    expect(r.affected).toEqual([]);
+  });
+
+  it("answers an unknown product as skipped unknown_product", async () => {
+    const r = await check("192.0.2.126", [{ ecosystem: "product", name: "no-such-thing", version: "1.0" }]);
+    expect(r.checked).toBe(0);
+    expect(r.skipped.map((s) => [s.reason, s.dependency?.name])).toEqual([["unknown_product", "no-such-thing"]]);
+  });
+});
