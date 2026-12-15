@@ -83,11 +83,12 @@ A Node.js version on a release line past its end of life (from the [nodejs/Relea
 
 ```
 { "sources": [{ "id": "osv", "kind": "osv", "last_run_at": "...", "last_ok_at": "...", "last_error": null, "coverage_since": null }], "cursor": 1234,
-  "coverage": [{ "ecosystem": "npm", "since": "2016-01-05T00:00:00Z", "complete": true, "imported": 200000 }],
+  "coverage": [{ "ecosystem": "npm", "since": "2016-01-05T00:00:00Z", "complete": true, "imported": 200000, "skipped": 223159,
+                 "live_stored": 8100, "live_skipped": 225996, "live_counted_at": "2026-12-12T04:41:00.000Z" }],
   "social": { "enabled": true, "posted_24h": 2, "last_error": null } }
 ```
 
-`cursor` is the newest feed cursor, or 0 when the feed is empty. `coverage_since` is the oldest `published_at` a source holds, null until its history is read in full. `coverage` has one item per enabled OSV ecosystem and per runtime; `imported` is the record count of the latest backfill run of an OSV ecosystem, null for a runtime. The same data is on the page [/status](/status).
+`cursor` is the newest feed cursor, or 0 when the feed is empty. `coverage_since` is the oldest `published_at` a source holds, null until its history is read in full. `coverage` has one item per enabled OSV ecosystem and per runtime; `imported` is the record count of the latest backfill run of an OSV ecosystem, and `skipped` the ids that run left out on purpose (withdrawn and MAL-); both are null for a runtime. `live_stored` is the count of distinct OSV ids Tocsin stores now for the ecosystem (backfill plus the ingest every 10 minutes), `live_skipped` the ids the ingest leaves out on purpose (the `MAL-` ids in OSV's current `<eco>/modified_id.csv`, plus the withdrawn ids the backfill left out), and `live_counted_at` the time of that count. A daily job (04:41Z) writes the three; they are null for a runtime and before the first count. The same data is on the page [/status](/status).
 
 `social` is the state of the posts to the Tocsin X account @tocsinagent: one post per critical runtime advisory, on first sight. `enabled` says whether posting is on, `posted_24h` counts the posts of the last 24 hours, and `last_error` is the error of the last run (`not_configured` when the X credentials are not set), or null.
 

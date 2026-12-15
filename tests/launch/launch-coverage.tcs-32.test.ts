@@ -60,9 +60,10 @@ let w: LocalWorker;
 beforeEach(async () => {
   files.set("/npm/modified_id.csv", csv(NPM));
   files.set("/PyPI/modified_id.csv", csv(PYPI));
-  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN } });
+  // TCS-111: the daily count job reads the CSV from the local OSV fake (csv_base).
+  w = await startLocalWorker({ text: { IMPORT_TOKEN: TOKEN }, outbound: (url) => (url.startsWith(`${osvBase}/`) ? fetch(url) : undefined) });
   // This fixture world has two enabled OSV ecosystems.
-  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: ["npm", "PyPI"] })).run();
+  await w.db.prepare("UPDATE sources SET config_json = ? WHERE id = 'osv'").bind(JSON.stringify({ ecosystems: ["npm", "PyPI"], csv_base: osvBase })).run();
 });
 afterEach(async () => {
   await w.dispose();
@@ -85,6 +86,11 @@ async function backfill(eco: string): Promise<void> {
   expect(r.code, r.out).toBe(0);
 }
 
+// TCS-111: cov-count reads the live count; the worker's daily cron (41 4 * * *) writes it.
+async function count(): Promise<void> {
+  await (await w.mf.getWorker()).scheduled({ cron: "41 4 * * *", scheduledTime: new Date() });
+}
+
 const launch = (env: Record<string, string> = {}) =>
   run("bash", ["scripts/launch-check.sh"], { BASE_URL: w.url, TOCSIN_CLI: LOCAL_CLI, OSV_BASE: osvBase, ...env });
 
@@ -92,6 +98,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("after the backfill of npm and PyPI, the three coverage checks pass: 8 of 8, exit 0", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await count();
     const r = await launch({ COVERAGE_CHECK: "1" });
     expect(r.out).toContain("ok cov-lodash");
     expect(r.out).toContain("ok cov-django");
@@ -104,6 +111,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("with the lodash advisory CVE-2021-23337 removed, cov-lodash FAILs and the script exits 1", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await count();
     const sub = "SELECT advisory_id FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'";
     await w.db.prepare(`DELETE FROM advisories WHERE id IN (${sub})`).run();
     await w.db.prepare(`DELETE FROM advisory_sources WHERE source = 'osv' AND source_id = 'GHSA-35jh-r3h4-6jhm'`).run();
@@ -117,6 +125,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("fewer than COV_DJANGO_MIN django advisories FAILs cov-django", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await count();
     const r = await launch({ COVERAGE_CHECK: "1", COV_DJANGO_MIN: "12" });
     expect(r.out).toMatch(/FAIL cov-django: .*11 affected/);
     expect(r.code).toBe(1);
@@ -125,6 +134,7 @@ describe("launch-check.sh coverage checks (COVERAGE_CHECK=1)", () => {
   it("an ecosystem under 90% of OSV's non-MAL id count FAILs cov-count by name", async () => {
     await backfill("npm");
     await backfill("PyPI");
+    await count();
     // OSV lists 9 more npm ids than were imported: 3 of 12 is 25%.
     files.set("/npm/modified_id.csv", csv(NPM, 9));
     const r = await launch({ COVERAGE_CHECK: "1" });

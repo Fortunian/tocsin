@@ -65,7 +65,12 @@ export interface LocalWorker {
 }
 
 // `text` adds plain text bindings (TCS-32: IMPORT_TOKEN for the import route).
-export async function startLocalWorker(opts: { text?: Record<string, string> } = {}): Promise<LocalWorker> {
+// `outbound` (TCS-111) answers a worker fetch that is not in ROUTES, for example
+// the OSV CSV of a test's local OSV fake; when it returns undefined, the URL gets
+// the 599 and lands in unknownUrls as before.
+export async function startLocalWorker(
+  opts: { text?: Record<string, string>; outbound?: (url: string) => Promise<Response> | undefined } = {},
+): Promise<LocalWorker> {
   const unknownUrls: string[] = [];
   // Miniflare 5 option shape: one worker with a config (manifest + env bindings) and dev options.
   const mf = new Miniflare({
@@ -88,8 +93,13 @@ export async function startLocalWorker(opts: { text?: Record<string, string> } =
         dev: {
           outboundService: {
             type: "fetcher",
-            handler: (req) => {
+            handler: async (req) => {
               if (Object.hasOwn(ROUTES, req.url)) return new MfResponse(ROUTES[req.url], { status: 200 });
+              const extra = opts.outbound?.(req.url);
+              if (extra !== undefined) {
+                const r = await extra;
+                return new MfResponse(await r.arrayBuffer(), { status: r.status });
+              }
               unknownUrls.push(req.url);
               return new MfResponse("launch-check fake: unknown URL", { status: 599 });
             },
