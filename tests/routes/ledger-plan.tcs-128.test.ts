@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
-import { ledgerSqlFor } from "../../src/ingest/csaf";
+import { beforeAll, describe, expect, it } from "vitest";
+import { CSAF_RESOLVE_SQL, ledgerSqlFor } from "../../src/ingest/csaf";
+import { UPSERT_SQL } from "../../src/ingest/upsert";
+import { idFor, seed as seedAdvisories, type SeedRow } from "./seed.tcs-3";
 import { LEDGER_TABLES, ledgerSql } from "../../src/ingest/ledgers";
 
 const VENDORS = { "vendor-fortinet": "vendor_fortinet_docs", "vendor-cisco": "vendor_cisco_docs", "vendor-paloalto": "vendor_paloalto_docs" };
@@ -21,7 +23,18 @@ async function seed(table: string, count: number): Promise<void> {
   for (let i = 0; i < stmts.length; i += 500) await env.DB.batch(stmts.slice(i, i + 500));
 }
 
-describe("TCS-128 vendor ledgers at 10,000 rows each", () => {
+beforeAll(async () => {
+  const rows: SeedRow[] = Array.from({ length: 130_000 }, (_, i) => ({
+    id: idFor("V128Q", i),
+    cursor: 3_000_000 + i,
+    ecosystem: i % 3 === 0 ? "product" : "npm",
+    cve: `CVE-2024-${String(i).padStart(6, "0")}`,
+    component: i % 3 === 0 ? ["fortinet:fortios", "cisco:ios_xe", "paloaltonetworks:pan-os"][i % 9 / 3 | 0] : `pkg-${i % 4000}`,
+  }));
+  await seedAdvisories(rows);
+}, 600_000);
+
+describe("TCS-128 vendor ledgers at 10,000 rows each, 130,000 advisories", () => {
   it("registers the 3 ledgers in LEDGER_TABLES", () => {
     for (const [id, table] of Object.entries(VENDORS)) expect(LEDGER_TABLES[id]).toBe(table);
   });
@@ -44,5 +57,17 @@ describe("TCS-128 vendor ledgers at 10,000 rows each", () => {
     const names = ["fortios", "fortimanager", "fortiproxy", "ios xe", "asa", "pan-os", "globalprotect"];
     const { results } = await env.DB.prepare(`SELECT a.alias, a.product_id FROM json_each(?) k CROSS JOIN product_aliases a ON a.alias = k.value`).bind(JSON.stringify(names)).all();
     expect(results).toHaveLength(7);
+    const p = await plan(CSAF_RESOLVE_SQL, JSON.stringify(names));
+    expect(p).toMatch(/SEARCH a USING (PRIMARY KEY|INDEX sqlite_autoindex_product_aliases)/);
+    expect(p).toMatch(/SEARCH c USING (PRIMARY KEY|INDEX sqlite_autoindex_product_catalog)/);
+    expect(p).not.toMatch(/SCAN (a|c)\b(?! USING)/);
+  });
+
+  it("the vendor merge reads by CVE and source pair use indexes at 130,000 advisories", async () => {
+    const byCve = await plan(UPSERT_SQL.findByCve, "CVE-2024-0001", "vendor-fortinet", "product", "fortinet:fortios");
+    expect(byCve).toContain("idx_advisories_cve_primary");
+    expect(byCve).not.toMatch(/SCAN (a|advisories)\b(?! USING)/);
+    const byPair = await plan(UPSERT_SQL.findByPair, "vendor-cisco", "cisco-sa-x");
+    expect(byPair).not.toMatch(/SCAN (s|a)\b(?! USING)/);
   });
 });
