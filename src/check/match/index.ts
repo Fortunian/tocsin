@@ -48,6 +48,14 @@ const COMPARATORS: Record<string, Comparator> = {
 // product_catalog row (dep.comparator), never from the ecosystem name.
 const PRODUCT = "product";
 
+// Comparator names that are not ecosystems: a product_catalog row names them.
+const COMPARATOR_ONLY: ReadonlySet<string> = new Set(["dotted"]);
+
+/** Every ecosystem name the matcher has rules for, plus "product" (TCS-124). */
+export function comparatorEcosystems(): string[] {
+  return [...Object.keys(COMPARATORS).filter((k) => !COMPARATOR_ONLY.has(k)), PRODUCT];
+}
+
 /** The comparator a product_catalog row names, or undefined for an unknown name. */
 export function comparatorByName(name: string): Comparator | undefined {
   return Object.hasOwn(COMPARATORS, name) ? COMPARATORS[name] : undefined;

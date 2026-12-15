@@ -77,6 +77,8 @@ The answer is `{ "checked": <int>, "affected": [...], "skipped": [...], "feed_cu
 
 `coverage` has one item per ecosystem of the checked dependencies: `{ "ecosystem": "PyPI", "since": "2016-01-05T00:00:00Z", "complete": true }`. `since` is the oldest `published_at` Tocsin holds for it (null when not known), and `complete` says whether its whole history is loaded. A dependency with no finding in an ecosystem with `complete: false` is in `skipped` as `{ "dependency": {...}, "reason": "partial_coverage", "since": ... }`, never counted as clean. A dependency with a finding stays in `affected`.
 
+A product (server software such as nginx, PostgreSQL or OpenSSL) is checked with the ecosystem `product`: `{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}`. The name is a catalog name or alias (`postgres` resolves to PostgreSQL). The data comes from CVE records (source `cvelist`). An unknown name is in `skipped` with the reason `unknown_product`. A version range the CVE record gives only as text is stored as "may affect you", never as clean.
+
 A Node.js version on a release line past its end of life (from the [nodejs/Release schedule](https://github.com/nodejs/Release)) is affected by one advisory for that line, severity `high`, `fixed_in` null: the line gets no security fixes, and the action names the lowest supported LTS line.
 
 ### Status
