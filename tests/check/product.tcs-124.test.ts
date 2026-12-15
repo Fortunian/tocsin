@@ -43,3 +43,40 @@ describe("product catalog (migration 0039)", () => {
     expect(row?.coverage_since).toBeTruthy();
   });
 });
+
+describe("dotted comparator (TCS-124 T5)", async () => {
+  const { compareDotted, dottedComparator } = await import("../../src/check/match/dotted");
+  const { matchAdvisory, comparatorByName } = await import("../../src/check/match/index");
+
+  it("orders numeric parts as numbers, pads missing parts, and puts a suffix after the bare release", () => {
+    expect(compareDotted("1.10.0", "1.9.9")).toBe(1);
+    expect(compareDotted("1.2", "1.2.0")).toBe(0);
+    expect(compareDotted("v1.25.3", "1.25.3")).toBe(0);
+    expect(compareDotted("1.1.1", "1.1.1w")).toBe(-1);
+    expect(compareDotted("1.1.1v", "1.1.1w")).toBe(-1);
+    expect(compareDotted("9.3p1", "9.3p2")).toBe(-1);
+    expect(compareDotted("9.3p10", "9.3p2")).toBe(1);
+    expect(dottedComparator.valid("1.25.3")).toBe(true);
+    expect(dottedComparator.valid("latest")).toBe(false);
+    expect(dottedComparator.valid("")).toBe(false);
+  });
+
+  it("exposes dotted by its catalog name", () => {
+    expect(comparatorByName("dotted")).toBe(dottedComparator);
+    expect(comparatorByName("toString")).toBeUndefined();
+  });
+
+  it("a product candidate uses the comparator named by its catalog row", () => {
+    const advisory = {
+      ecosystem: "product",
+      component: "f5:nginx",
+      affected: [{ introduced: "1.0.0", fixed: "1.25.4" }],
+      fixed_versions: [],
+    } as never;
+    const dep = { ecosystem: "product", name: "f5:nginx", version: "1.9.0", comparator: "dotted" };
+    expect(matchAdvisory(dep, advisory)).toEqual({ affected: true, fixed_in: "1.25.4" });
+    expect(matchAdvisory({ ...dep, version: "1.25.4" }, advisory)).toEqual({ affected: false });
+    expect(matchAdvisory({ ...dep, comparator: "nope" }, advisory)).toEqual({ affected: false, skipped: "unsupported_ecosystem" });
+    expect(matchAdvisory({ ...dep, comparator: undefined }, advisory).skipped).toBe("unsupported_ecosystem");
+  });
+});

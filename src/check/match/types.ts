@@ -1,7 +1,8 @@
 // Types for the version range matcher. Pure data, no I/O.
 
 // One dependency as a lockfile parser produces it.
-export type Dependency = { ecosystem: string; name: string; version: string };
+// `comparator` is set only for ecosystem "product": the product_catalog row names it.
+export type Dependency = { ecosystem: string; name: string; version: string; comparator?: string };
 
 // Why a dependency could not be checked. A skipped result is not a clean "not affected".
 export type SkipReason = "unsupported_ecosystem" | "invalid_version" | "invalid_range";
