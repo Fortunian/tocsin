@@ -35,6 +35,15 @@ export class TocsinApi {
     });
   }
 
+  // TCS-125: JSON dependencies, for example product items.
+  checkDependencies(dependencies: { ecosystem: string; name: string; version: string }[]): Promise<ApiResult> {
+    return this.send(this.url("/v1/check"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dependencies }),
+    });
+  }
+
   // The API reads lockfiles from multipart only; the field name is the file name.
   checkLockfile(name: string, text: string): Promise<ApiResult> {
     const form = new FormData();

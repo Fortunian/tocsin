@@ -12,6 +12,8 @@ import {
   getInput,
   latest,
   latestInput,
+  stackCheck,
+  stackCheckInput,
   toCallToolResult,
   watchlistEvents,
   watchlistInput,
@@ -54,6 +56,14 @@ export class TocsinMcp extends McpAgent<Env, unknown, Props> {
         inputSchema: checkInput,
       },
       (args) => respond("tocsin_check", check(api(), args)),
+    );
+    this.server.registerTool(
+      "tocsin_stack_check",
+      {
+        description: "Check server products and versions (a tocsin.stack.yml stack, for example nginx 1.25.3) against known advisories. Answers the affected items and the unresolved products, which were not checked.",
+        inputSchema: stackCheckInput,
+      },
+      (args) => respond("tocsin_stack_check", stackCheck(api(), args)),
     );
     this.server.registerTool(
       "tocsin_get",

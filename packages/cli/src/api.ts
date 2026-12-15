@@ -43,6 +43,33 @@ export class Api {
     });
   }
 
+  /** POST /v1/check with JSON dependencies (TCS-125: product items). */
+  checkDependencies(dependencies: { ecosystem: string; name: string; version: string }[]): Promise<ApiResult> {
+    return this.send(`${this.base}/v1/check`, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ dependencies }),
+    });
+  }
+
+  /** A new watch list delivered to a webhook (TCS-125). The answer holds the secret once. */
+  createWebhookWatchlist(name: string, webhookUrl: string): Promise<ApiResult> {
+    return this.send(`${this.base}/v1/watchlists`, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ name, delivery: "webhook", webhook_url: webhookUrl }),
+    });
+  }
+
+  /** POST /v1/watchlists/:id/stack: replaces the list's dependency set with the stack items. */
+  uploadStack(id: string, items: { product: string; version: string }[]): Promise<ApiResult> {
+    return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}/stack`, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ items }),
+    });
+  }
+
   events(params: Record<string, string | number | undefined>, etag?: string | null): Promise<ApiResult> {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));

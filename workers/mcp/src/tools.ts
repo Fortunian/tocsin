@@ -1,4 +1,4 @@
-// The four MCP tools as pure handlers over the TocsinApi seam. Every `human`
+// The five MCP tools as pure handlers over the TocsinApi seam. Every `human`
 // line is a template over the API's answer: deterministic, no LLM.
 import { z } from "zod";
 import type { ApiResult, TocsinApi } from "./api";
@@ -26,6 +26,13 @@ export const checkInput = {
   lockfile_text: z.string().min(1).optional().describe("The full lockfile text"),
   runtimes: z.record(z.string(), z.string()).optional().describe('Runtime versions, for example {"node":"24.22.0"}'),
 };
+export const stackCheckInput = {
+  items: z
+    .array(z.object({ product: z.string().min(1).describe("A product name, for example nginx, postgres, redis"), version: z.string().min(1) }))
+    .min(1)
+    .max(500)
+    .describe("Server products and versions, as in tocsin.stack.yml"),
+};
 export const getInput = {
   id_or_cve: z.string().min(1).describe("A Tocsin advisory id or a CVE id"),
 };
@@ -36,6 +43,7 @@ export const watchlistInput = {
 type Args<T extends z.ZodRawShape> = z.infer<z.ZodObject<T>>;
 export type LatestArgs = Args<typeof latestInput>;
 export type CheckArgs = Args<typeof checkInput>;
+export type StackCheckArgs = Args<typeof stackCheckInput>;
 export type GetArgs = Args<typeof getInput>;
 export type WatchlistArgs = Args<typeof watchlistInput>;
 
@@ -165,6 +173,28 @@ export async function check(api: TocsinApi, args: CheckArgs): Promise<ToolResult
   const w = worst(data.affected);
   const dep = [w.dependency?.name, w.dependency?.version].filter((p) => p).join(" ");
   return ok(`${data.affected.length} of ${data.checked} dependencies affected. Worst: ${dep}: ${w.action ?? ""}${skipped}`, data);
+}
+
+// TCS-125: the products of a stack through POST /v1/check. A product the
+// catalog does not know is unresolved, and the human line always says so: an
+// unresolved item is never reported clean.
+export async function stackCheck(api: TocsinApi, args: StackCheckArgs): Promise<ToolResult> {
+  const r = await api.checkDependencies(args.items.map((i) => ({ ecosystem: "product", name: i.product, version: i.version })));
+  if (!r.ok) return apiError(r);
+  if (!isCheckResult(r.body)) return unexpected(r);
+  const unresolved = r.body.skipped.map((s) => {
+    const d = isObject(s) && isObject(s.dependency) ? s.dependency : {};
+    return { product: String(d.name ?? ""), version: String(d.version ?? "") };
+  });
+  const data = { affected: r.body.affected, unresolved, checked: r.body.checked, feed_cursor: r.body.feed_cursor };
+  const un = unresolved.length ? ` ${unresolved.length} unresolved, not checked: ${unresolved.map((u) => u.product).join(", ")}.` : "";
+  if (r.body.affected.length === 0) {
+    if (unresolved.length) return ok(`Not clean: ${unresolved.length} unresolved, not checked: ${unresolved.map((u) => u.product).join(", ")}. No known advisory affects the ${r.body.checked} checked products.`, data);
+    return ok(`No known advisory affects the ${r.body.checked} checked products.`, data);
+  }
+  const w = worst(r.body.affected);
+  const dep = [w.dependency?.name, w.dependency?.version].filter((p) => p).join(" ");
+  return ok(`${plural(r.body.affected.length, "finding", "findings")} in ${r.body.checked} checked products. Worst: ${dep}: ${w.action ?? ""}${un}`, data);
 }
 
 export async function get(api: TocsinApi, args: GetArgs): Promise<ToolResult> {

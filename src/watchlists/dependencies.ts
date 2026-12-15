@@ -21,10 +21,11 @@ export const DEPENDENCY_DELETE_SQL =
   "DELETE FROM watchlist_dependencies WHERE watchlist_id IN (SELECT id FROM watchlists WHERE id = ?1 AND key_id = ?2)";
 
 // Upload, step 2: one chunk of the new set as one JSON parameter (?3), each
-// item [ecosystem, name, dep_ecosystem, dep_name, version]. D1 allows 100
+// item [ecosystem, name, dep_ecosystem, dep_name, version, source?] (source:
+// absent for a lockfile, "stack" for a stack upload, TCS-125). D1 allows 100
 // bound parameters per statement; this uses 3.
-export const DEPENDENCY_INSERT_SQL = `INSERT OR IGNORE INTO watchlist_dependencies (watchlist_id, ecosystem, name, dep_ecosystem, dep_name, version)
-  SELECT ?1, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]')
+export const DEPENDENCY_INSERT_SQL = `INSERT OR IGNORE INTO watchlist_dependencies (watchlist_id, ecosystem, name, dep_ecosystem, dep_name, version, source)
+  SELECT ?1, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]')
   FROM json_each(?3) WHERE EXISTS (SELECT 1 FROM watchlists WHERE id = ?1 AND key_id = ?2)`;
 
 // The stored count of one list. idx_watchlist_dependencies_watchlist.

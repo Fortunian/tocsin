@@ -21,6 +21,7 @@ import {
 } from "../watchlists/dependencies";
 import { FALLBACK_MAX_URL_LENGTH, parseDelivery, parseWatchlistBody, type WatchlistFilter } from "../watchlists/filter";
 import { buildWatchlistEventsQuery } from "../watchlists/query";
+import { stackUpload } from "./watchlists-stack";
 
 // Code fallback only. The live cap is settings.watchlists.max_body_bytes.
 export const FALLBACK_MAX_BODY_BYTES = 1_048_576;
@@ -252,6 +253,9 @@ watchlists.post("/:id/lockfile", capCheckBody, async (c) => {
   const stored = res.slice(1, -2).reduce((n, r) => n + r.meta.changes, 0);
   return answer(c, { watchlist_id: id, dependencies: stored, ...result });
 });
+
+// Stores the dependency set of a list from a stack (TCS-125). Same body cap.
+watchlists.post("/:id/stack", capCheckBody, stackUpload);
 
 // Clears a delivery pause (owner only; the per-key limit applies as on every
 // route here). Answers the health fields.
