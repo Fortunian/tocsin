@@ -50,7 +50,7 @@ export class TocsinMcp extends McpAgent<Env, unknown, Props> {
     this.server.registerTool(
       "tocsin_check",
       {
-        description: "Check a lockfile, runtime versions and/or products (ecosystem "product", for example nginx) against known advisories. Answers the affected dependencies and what to do.",
+        description: "Check a lockfile, runtime versions and/or products (ecosystem \"product\", for example nginx) against known advisories. Answers the affected dependencies and what to do.",
         inputSchema: checkInput,
       },
       (args) => respond("tocsin_check", check(api(), args)),
