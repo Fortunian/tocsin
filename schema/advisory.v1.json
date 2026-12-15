@@ -44,6 +44,17 @@
       "type": "string",
       "minLength": 1
     },
+    "product": {
+      "description": "Vendor product identity for cvelist product advisories.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor", "product"],
+      "properties": {
+        "vendor": { "type": "string", "minLength": 1 },
+        "product": { "type": "string", "minLength": 1 },
+        "cpe": { "type": "string", "minLength": 1 }
+      }
+    },
     "component": {
       "description": "Package name or runtime name.",
       "type": "string",
