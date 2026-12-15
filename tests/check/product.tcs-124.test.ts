@@ -62,3 +62,34 @@ describe("product catalog seed (migration 0039)", () => {
     expect(row?.coverage_since).toBe(cfg.cursor);
   });
 });
+
+describe("comparator dotted (TCS-124)", async () => {
+  const { compareDotted, validDotted } = await import("../../src/check/match/dotted");
+  const { matchAdvisory, comparatorByName } = await import("../../src/check/match");
+
+  it("orders vendor versions numerically, with letter suffixes after the base", () => {
+    expect(compareDotted("1.25.10", "1.25.9")).toBe(1);
+    expect(compareDotted("1.0", "1.0.0")).toBe(0);
+    expect(compareDotted("1.1.1w", "1.1.1")).toBe(1);
+    expect(compareDotted("9.6p1", "9.6")).toBe(1);
+    expect(compareDotted("9.6p1", "9.7")).toBe(-1);
+    expect(validDotted("1.2.3")).toBe(true);
+    expect(validDotted("v1.2")).toBe(false);
+    expect(validDotted("")).toBe(false);
+  });
+
+  it("the catalog row names the comparator a product dependency uses", async () => {
+    const row = await env.DB.prepare("SELECT comparator FROM product_catalog WHERE id = 'f5:nginx'").first<{ comparator: string }>();
+    expect(comparatorByName(row!.comparator)).toBeDefined();
+    const adv = {
+      ecosystem: "product",
+      component: "f5:nginx",
+      affected: [{ introduced: "1.0.0", fixed: "1.27.1" }],
+      fixed_versions: [],
+    } as never;
+    const dep = { ecosystem: "product", name: "f5:nginx", version: "1.25.3" };
+    expect(matchAdvisory(dep, adv, { comparator: row!.comparator })).toEqual({ affected: true, fixed_in: "1.27.1" });
+    expect(matchAdvisory({ ...dep, version: "1.27.1" }, adv, { comparator: row!.comparator })).toEqual({ affected: false });
+    expect(matchAdvisory(dep, adv, { comparator: "nope" }).skipped).toBe("unsupported_ecosystem");
+  });
+});

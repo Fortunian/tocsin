@@ -5,6 +5,7 @@ import type { Advisory } from "../../schema/advisory";
 import { apkComparator } from "./apk";
 import { cargoComparator } from "./cargo";
 import { composerComparator } from "./composer";
+import { dottedComparator } from "./dotted";
 import { dpkgComparator } from "./dpkg";
 import { gemComparator } from "./gem";
 import { goComparator, goRuntimeComparator } from "./gomod";
@@ -40,7 +41,16 @@ const COMPARATORS: Record<string, Comparator> = {
   Pub: pubComparator,
   Alpine: apkComparator,
   Debian: dpkgComparator,
+  // Named by product_catalog.comparator (migration 0039); product deps use it by row, not by ecosystem.
+  dotted: dottedComparator,
 };
+
+/** The comparator a product_catalog row names, or undefined for an unknown name. */
+export function comparatorByName(name: string): Comparator | undefined {
+  return Object.hasOwn(COMPARATORS, name) ? COMPARATORS[name] : undefined;
+}
+
+export type MatchOptions = { comparator?: string };
 
 // A release-scoped base takes its comparator only with a non-empty release
 // (Debian:12); every other name must match exactly (no suffix).
@@ -69,11 +79,11 @@ function sameName(ecosystem: string, a: string, b: string): boolean {
   return a === b;
 }
 
-export function matchAdvisory(dep: Dependency, advisory: Advisory): MatchResult {
+export function matchAdvisory(dep: Dependency, advisory: Advisory, opts: MatchOptions = {}): MatchResult {
   if (!sameEcosystem(dep.ecosystem, advisory) || !sameName(dep.ecosystem, dep.name, advisory.component)) {
     return { affected: false };
   }
-  const cmp = comparatorFor(dep.ecosystem);
+  const cmp = opts.comparator !== undefined ? comparatorByName(opts.comparator) : comparatorFor(dep.ecosystem);
   if (!cmp) return { affected: false, skipped: "unsupported_ecosystem" };
   if (!cmp.valid(dep.version)) return { affected: false, skipped: "invalid_version" };
 
