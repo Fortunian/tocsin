@@ -33,11 +33,28 @@ export const ENQUEUE_AFTER_KEY = "webhooks:enqueue:after";
 export const WEBHOOK_LISTS_SQL =
   "SELECT id, filter_json, cursor, created_at FROM watchlists WHERE delivery = 'webhook' AND paused_at IS NULL AND dependency_count = 0 AND id > ? ORDER BY id LIMIT ?";
 
+// TCS-126: the same read for email lists (idx_watchlists_delivery). Their
+// rows are mailed by sendAlertEmails (src/mail/alerts.ts), never queued.
+export const EMAIL_LISTS_SQL =
+  "SELECT id, filter_json, cursor, created_at FROM watchlists WHERE delivery = 'email' AND paused_at IS NULL AND dependency_count = 0 AND id > ? ORDER BY id LIMIT ?";
+// KV key (CURSORS): the rotation hint of the email lists, as ENQUEUE_AFTER_KEY.
+export const EMAIL_ENQUEUE_AFTER_KEY = "email:enqueue:after";
+
+// A list of this mode is a SQL guard for the webhook lane: a deliveries row of
+// an email list is never queued (sweep) and never claimed by the webhook
+// consumer (src/queue/run.ts CLAIM_SQL). Primary-key probe of watchlists.
+export const NOT_EMAIL_LIST_GUARD = "NOT EXISTS (SELECT 1 FROM watchlists w WHERE w.id = deliveries.watchlist_id AND w.delivery = 'email')";
+
 // idx_deliveries_status_next_at. Rows of a paused list are not re-sent; the
-// sweep picks them up again after a resume.
+// sweep picks them up again after a resume. Rows of an email list are mailed
+// by sendAlertEmails, never queued (TCS-126).
 export const SWEEP_SQL = `SELECT watchlist_id, advisory_id FROM deliveries WHERE status = ? AND next_at <= ?
   AND NOT EXISTS (SELECT 1 FROM watchlists w WHERE w.id = deliveries.watchlist_id AND w.paused_at IS NOT NULL)
+  AND ${NOT_EMAIL_LIST_GUARD}
   ORDER BY next_at LIMIT ?`;
+
+// The delivery modes the enqueue pass writes rows for (TCS-126: email).
+export type EnqueueMode = "webhook" | "email";
 
 export interface DeliveryMessage {
   watchlist_id: string;
@@ -81,6 +98,7 @@ export function buildEnqueueStatements(
   ageCutoff: string,
   nowIso: string,
   scanRows: number = FALLBACK_ENQUEUE_SCAN_ROWS,
+  delivery: EnqueueMode = "webhook",
 ): {
   insertSql: string;
   insertParams: unknown[];
@@ -110,8 +128,8 @@ export function buildEnqueueStatements(
       RETURNING advisory_id, status`,
     insertParams: [listId, nowIso, ...toSendParams, perList],
     cursorSql: `UPDATE watchlists SET cursor = MAX(cursor, COALESCE(${stop}, ${end}, cursor))
-      WHERE id = ? AND delivery = 'webhook' RETURNING cursor`,
-    cursorParams: [...stopParams, ...endParams, listId],
+      WHERE id = ? AND delivery = ? RETURNING cursor`,
+    cursorParams: [...stopParams, ...endParams, listId, delivery],
   };
 }
 
@@ -137,18 +155,40 @@ function errText(err: unknown): string {
   return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 }
 
-// Runs after each ingest run. Finds webhook lists, inserts their new deliveries
-// rows, sends one queue message per new pending row and moves each list cursor.
+interface EnqueueKnobs {
+  maxLists: number;
+  perList: number;
+  scanRows: number;
+  lagAlert: number;
+  maxAgeDays: number;
+}
+
+interface ListRow {
+  id: string;
+  filter_json: string;
+  cursor: number;
+  created_at: string;
+}
+
+const MODES: Array<{ mode: EnqueueMode; sql: string; afterKey: string }> = [
+  { mode: "webhook", sql: WEBHOOK_LISTS_SQL, afterKey: ENQUEUE_AFTER_KEY },
+  { mode: "email", sql: EMAIL_LISTS_SQL, afterKey: EMAIL_ENQUEUE_AFTER_KEY },
+];
+
+// Runs after each ingest run. Finds webhook and email lists, inserts their
+// new deliveries rows and moves each list cursor. A webhook list gets one
+// queue message per new pending row. An email list gets no message: the mail
+// pass (sendAlertEmails, src/mail/alerts.ts) reads its pending rows.
 // The row commits BEFORE the send; a lost send leaves the row pending, and
 // sweepDeliveries sends it after webhooks.sweep_grace_seconds.
 export async function enqueueDeliveries(env: Env, now: Date): Promise<EnqueueResult> {
-  const [maxLists, perList, scanRowsRaw, lagAlert, maxAgeDays, after] = await Promise.all([
+  const [maxLists, perList, scanRowsRaw, lagAlert, maxAgeDays, ...afters] = await Promise.all([
     getSettingInt(env.DB, "webhooks.enqueue_max_lists", FALLBACK_ENQUEUE_MAX_LISTS),
     getSettingInt(env.DB, "webhooks.enqueue_per_list", FALLBACK_ENQUEUE_PER_LIST),
     getSettingInt(env.DB, "webhooks.enqueue_scan_rows", FALLBACK_ENQUEUE_SCAN_ROWS),
     getSettingInt(env.DB, "webhooks.lag_alert_rows", FALLBACK_LAG_ALERT_ROWS),
     getSettingInt(env.DB, "webhooks.max_event_age_days", FALLBACK_MAX_EVENT_AGE_DAYS),
-    env.CURSORS.get(ENQUEUE_AFTER_KEY),
+    ...MODES.map((m) => env.CURSORS.get(m.afterKey)),
   ]);
   const res: EnqueueResult = { lists: 0, inserted: 0, skipped: 0, sent: 0, send_errors: 0, list_errors: 0, lagging_lists: 0 };
   if (maxLists < 1 || perList < 1) {
@@ -161,74 +201,80 @@ export async function enqueueDeliveries(env: Env, now: Date): Promise<EnqueueRes
     console.error(JSON.stringify({ lane: "enqueue", err: `webhooks.enqueue_scan_rows=${scanRows} is under webhooks.enqueue_per_list=${perList}, using ${perList}` }));
     scanRows = perList;
   }
+  const k: EnqueueKnobs = { maxLists, perList, scanRows, lagAlert, maxAgeDays };
 
-  const { results: lists } = await env.DB.prepare(WEBHOOK_LISTS_SQL)
-    .bind(after ?? "", maxLists)
-    .all<{ id: string; filter_json: string; cursor: number; created_at: string }>();
-  const nowIso = now.toISOString();
-
-  // Sequential on purpose: each list is one D1 transaction, and D1 runs one
-  // statement at a time anyway. The loop is bounded by enqueue_max_lists.
-  for (const list of lists) {
-    res.lists += 1;
-    let fresh: DeliveryMessage[];
-    let filter: WatchlistFilter;
-    let cursor: number;
-    try {
-      filter = JSON.parse(list.filter_json) as WatchlistFilter;
-      const created = Date.parse(list.created_at);
-      const ageCutoff = new Date((Number.isNaN(created) ? now.getTime() : created) - maxAgeDays * 86_400_000).toISOString();
-      const s = buildEnqueueStatements(filter, list.id, list.cursor, perList, ageCutoff, nowIso, scanRows);
-      const [moved, skip, ins] = await env.DB.batch([
-        env.DB.prepare(s.cursorSql).bind(...s.cursorParams),
-        env.DB.prepare(s.skippedSql).bind(...s.skippedParams),
-        env.DB.prepare(s.insertSql).bind(...s.insertParams),
-      ]);
-      cursor = (moved.results[0] as { cursor: number } | undefined)?.cursor ?? list.cursor;
-      const rows = ins.results as Array<{ advisory_id: string; status: string }>;
-      const skipped = skip.meta.changes ?? 0;
-      res.inserted += rows.length + skipped;
-      res.skipped += skipped;
-      fresh = rows.map((r) => ({ watchlist_id: list.id, advisory_id: r.advisory_id }));
-    } catch (err) {
-      res.list_errors += 1;
-      console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, err: errText(err) }));
-      continue;
-    }
-    // Cloudflare Queues takes at most 100 messages per sendBatch call. A
-    // failed chunk leaves its rows pending; the sweep sends them.
-    for (let i = 0; i < fresh.length; i += QUEUE_SEND_BATCH_MAX) {
-      const chunk = fresh.slice(i, i + QUEUE_SEND_BATCH_MAX);
-      try {
-        await env.DELIVERIES.sendBatch(chunk.map((body) => ({ body })));
-        res.sent += chunk.length;
-      } catch (err) {
-        res.send_errors += 1;
-        console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, rows: chunk.length, err: `send failed, the sweep re-sends: ${errText(err)}` }));
-      }
-    }
-    if (lagAlert > 0) {
-      try {
-        const lag = buildLagCountStatement(filter, cursor, lagAlert + 1);
-        const r = await env.DB.prepare(lag.sql).bind(...lag.params).first<{ n: number }>();
-        if (r && r.n > lagAlert) {
-          res.lagging_lists += 1;
-          // The count stops at lag_alert_rows + 1, so the lag is at least n.
-          console.error(JSON.stringify({ lane: "enqueue", alert: "lag", watchlist_id: list.id, lag_rows_at_least: r.n, lag_alert_rows: lagAlert }));
-        }
-      } catch (err) {
-        console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, err: `lag count failed: ${errText(err)}` }));
-      }
-    }
+  // One mode after the other: the two reads use one index and are cheap, and
+  // the per-list writes are sequential anyway.
+  for (let i = 0; i < MODES.length; i++) {
+    const m = MODES[i];
+    const after = afters[i] as string | null;
+    const { results: lists } = await env.DB.prepare(m.sql).bind(after ?? "", maxLists).all<ListRow>();
+    for (const list of lists) await enqueueList(env, now, k, m.mode, list, res);
+    // A full page: the next run starts after the last list. A short page: the
+    // rotation wraps to the first list.
+    const nextAfter = lists.length === maxLists ? lists[lists.length - 1].id : "";
+    if (nextAfter !== (after ?? "")) await env.CURSORS.put(m.afterKey, nextAfter);
   }
-
-  // A full page: the next run starts after the last list. A short page: the
-  // rotation wraps to the first list.
-  const nextAfter = lists.length === maxLists ? lists[lists.length - 1].id : "";
-  if (nextAfter !== (after ?? "")) await env.CURSORS.put(ENQUEUE_AFTER_KEY, nextAfter);
 
   console.log(JSON.stringify({ lane: "enqueue", ...res }));
   return res;
+}
+
+// One list: one D1 transaction (cursor, skipped rows, pending rows), then the
+// queue messages (webhook lists only), then the lag check. Sequential on
+// purpose: each list is one transaction, and D1 runs one statement at a time
+// anyway. The caller's loop is bounded by enqueue_max_lists per mode.
+async function enqueueList(env: Env, now: Date, k: EnqueueKnobs, mode: EnqueueMode, list: ListRow, res: EnqueueResult): Promise<void> {
+  res.lists += 1;
+  let fresh: DeliveryMessage[];
+  let filter: WatchlistFilter;
+  let cursor: number;
+  try {
+    filter = JSON.parse(list.filter_json) as WatchlistFilter;
+    const created = Date.parse(list.created_at);
+    const ageCutoff = new Date((Number.isNaN(created) ? now.getTime() : created) - k.maxAgeDays * 86_400_000).toISOString();
+    const s = buildEnqueueStatements(filter, list.id, list.cursor, k.perList, ageCutoff, now.toISOString(), k.scanRows, mode);
+    const [moved, skip, ins] = await env.DB.batch([
+      env.DB.prepare(s.cursorSql).bind(...s.cursorParams),
+      env.DB.prepare(s.skippedSql).bind(...s.skippedParams),
+      env.DB.prepare(s.insertSql).bind(...s.insertParams),
+    ]);
+    cursor = (moved.results[0] as { cursor: number } | undefined)?.cursor ?? list.cursor;
+    const rows = ins.results as Array<{ advisory_id: string; status: string }>;
+    const skipped = skip.meta.changes ?? 0;
+    res.inserted += rows.length + skipped;
+    res.skipped += skipped;
+    fresh = mode === "webhook" ? rows.map((r) => ({ watchlist_id: list.id, advisory_id: r.advisory_id })) : [];
+  } catch (err) {
+    res.list_errors += 1;
+    console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, err: errText(err) }));
+    return;
+  }
+  // Cloudflare Queues takes at most 100 messages per sendBatch call. A
+  // failed chunk leaves its rows pending; the sweep sends them.
+  for (let i = 0; i < fresh.length; i += QUEUE_SEND_BATCH_MAX) {
+    const chunk = fresh.slice(i, i + QUEUE_SEND_BATCH_MAX);
+    try {
+      await env.DELIVERIES.sendBatch(chunk.map((body) => ({ body })));
+      res.sent += chunk.length;
+    } catch (err) {
+      res.send_errors += 1;
+      console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, rows: chunk.length, err: `send failed, the sweep re-sends: ${errText(err)}` }));
+    }
+  }
+  if (k.lagAlert > 0) {
+    try {
+      const lag = buildLagCountStatement(filter, cursor, k.lagAlert + 1);
+      const r = await env.DB.prepare(lag.sql).bind(...lag.params).first<{ n: number }>();
+      if (r && r.n > k.lagAlert) {
+        res.lagging_lists += 1;
+        // The count stops at lag_alert_rows + 1, so the lag is at least n.
+        console.error(JSON.stringify({ lane: "enqueue", alert: "lag", watchlist_id: list.id, lag_rows_at_least: r.n, lag_alert_rows: k.lagAlert }));
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ lane: "enqueue", watchlist_id: list.id, err: `lag count failed: ${errText(err)}` }));
+    }
+  }
 }
 
 export interface SweepResult {

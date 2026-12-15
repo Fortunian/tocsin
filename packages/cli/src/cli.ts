@@ -25,6 +25,8 @@ Commands:
   watch     Print new advisories as they arrive (polls every 5 minutes)
             --ecosystem <name>  --since <cursor>
             --upload   upload the lockfiles here to the key's default watch list and exit
+            --email    send new advisories for the default watch list to the email of the
+                       API key (makes the list when absent) and exit; with --upload, uploads first
 
 Environment:
   TOCSIN_BASE_URL   API host (default https://tocsin.sh)
@@ -55,7 +57,7 @@ const VERBS: Record<string, { options: Options; run: (io: Io, values: Record<str
     options: { ecosystem: { type: "string" }, since: { type: "string" }, limit: { type: "string" }, json: { type: "boolean" } },
     run: runLatest,
   },
-  watch: { options: { ecosystem: { type: "string" }, since: { type: "string" }, upload: { type: "boolean" } }, run: runWatch },
+  watch: { options: { ecosystem: { type: "string" }, since: { type: "string" }, upload: { type: "boolean" }, email: { type: "boolean" } }, run: runWatch },
 };
 
 /** The CLI entry point. Returns the exit code. */

@@ -39,6 +39,11 @@ The MailChannels SPF include and the TXT record `mcdkim._domainkey.tocsin.sh` ar
    | `keys.ip_sends_per_hour` | 10 | Mails per client IP per clock hour |
    | `keys.email_sends_per_hour` | 3 | Mails per email address per clock hour |
    | `mail.daily_send_cap` | 500 | Mails per UTC day, all callers |
+   | `mail.alerts_per_key_per_day` | 20 | Alert emails per API key per UTC day (TCS-126) |
+   | `mail.alerts_lists_per_tick` | 200 | Most email watch lists one cron run mails |
+   | `mail.alerts_max_items` | 100 | Most advisories in one alert email; the rest go in the next run |
+   | `mail.alerts_lease_seconds` | 300 | How long a claimed alert row is held before another run can claim it |
+   | `mail.unsubscribe_base_url` | https://tocsin.sh | Host of the advisory and unsubscribe links in an alert email |
    | `mail.provider` | resend | Mail provider: `resend` or `mailchannels`; any other value answers 503 |
    | `mail.from_address` | keys@tocsin.sh | From address of the mail |
    | `keys.confirm_base_url` | https://tocsin.sh | Host of the mailed link |
@@ -52,6 +57,8 @@ The MailChannels SPF include and the TXT record `mcdkim._domainkey.tocsin.sh` ar
    | `retention.send_counters_dry_run` | 0 | Any value but 0 counts and deletes nothing |
 
    The three send caps are counted in the D1 table `send_counters`, one row per window, reserved before each send (docs/RETENTION.md).
+
+   Alert emails of watch lists with delivery `email` (TCS-126) go out from the ingest cron through the same provider and `mail.from_address`. They count against `mail.daily_send_cap` too. At 20 per key and 500 per day, 25 keys at their key cap fill the day cap, and then `POST /v1/keys` answers 503 until the next UTC day. A day-cap hit by alert mail writes `last_warning` on the `sources` row `mail` and the log line `alert: daily_send_cap_hit`. The unsubscribe link is signed with a key derived from the secret `WEBHOOK_KEK`; no new secret. If `RESEND_API_KEY` or `WEBHOOK_KEK` is not set, each cron run logs `mail_alerts_not_configured`, sends nothing and leaves the rows `pending`.
 5. Run the launch check once with the sign-up check on, and an inbox you own:
 
    ```

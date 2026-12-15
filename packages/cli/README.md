@@ -79,14 +79,25 @@ webhook with `PATCH /v1/watchlists/<id>`. It prints
 exits. It needs `TOCSIN_API_KEY`. Over the plan's dependency limit the API answers 413, and the
 stderr line names the limit.
 
+### `npx tocsin watch --email`
+
+Turns on email alerts for the key's default watch list. It creates that list when the key has none,
+then sets its delivery to email with `PATCH /v1/watchlists/<id>`. A list with no uploaded lockfile
+and an empty filter matches every new advisory, so use `--upload --email` to get mail only for your
+dependencies.
+The mail goes to the email of your API key; the CLI sends no address. It prints
+`email alerts on for watch list default (<id>); they go to the email of your API key` and exits.
+It needs `TOCSIN_API_KEY`. With `--upload --email`, the upload runs first, and the delivery is set
+only when the upload succeeded. Every alert email has a link that turns the alerts off again.
+
 ## Exit codes
 
 | Code | `check` | `connect` | `latest` / `watch` |
 |---|---|---|---|
 | 0 | clean | every tool connected or already connected | ok |
 | 1 | one or more dependencies affected | a file could not be read, parsed or written | |
-| 2 | usage error, or no lockfile and no runtime | usage error | usage error, or `--upload` with no key or no lockfile |
-| 3 | the API call failed, or nothing is affected but a checked ecosystem has partial coverage (neither is a clean result). A pre-announced release (`pending_release` in coverage) is not partial: `check` prints a `Note:` line and keeps 0 or 1 | | the API call failed (`latest`, `watch --upload`) |
+| 2 | usage error, or no lockfile and no runtime | usage error | usage error, or `--upload` with no key or no lockfile, or `--email` with no key |
+| 3 | the API call failed, or nothing is affected but a checked ecosystem has partial coverage (neither is a clean result). A pre-announced release (`pending_release` in coverage) is not partial: `check` prints a `Note:` line and keeps 0 or 1 | | the API call failed (`latest`, `watch --upload`, `watch --email`) |
 
 `watch` keeps polling after an API error. It prints one line on stderr per error.
 

@@ -22,10 +22,12 @@ Base URL: `https://tocsin.sh`. Every answer is JSON in UTF-8 unless this page sa
 | `POST /v1/watchlists`, `GET /v1/watchlists`, `DELETE /v1/watchlists/{id}` | Create, list and delete your watch lists. Needs an API key. |
 | `GET /v1/watchlists/{id}` | One watch list with its filter, its webhook delivery health and its stored dependency count. Needs an API key. |
 | `POST /v1/watchlists/{id}/lockfile` | Stores the dependency set of a watch list from lockfiles (the same bodies as `POST /v1/check`) and answers the check result. Needs an API key. See [Watch a lockfile](#watch-a-lockfile). |
-| `PATCH /v1/watchlists/{id}` | Sets how a watch list is delivered: `poll` or `webhook`. Needs an API key. |
+| `PATCH /v1/watchlists/{id}` | Sets how a watch list is delivered: `poll`, `webhook` or `email`. Needs an API key. See [Email delivery](#email-delivery). |
 | `POST /v1/watchlists/{id}/resume` | Starts webhook delivery again on a paused watch list. Needs an API key. |
 | `GET /v1/watchlists/{id}/events` | New events on one watch list, from its stored cursor. Needs an API key. |
-| `GET /v1/watchlists/{id}/deliveries` | The 100 newest webhook deliveries of one watch list, with status. Needs an API key. |
+| `GET /v1/watchlists/{id}/deliveries` | The 100 newest webhook or email deliveries of one watch list, with status. Needs an API key. |
+| `GET /v1/unsubscribe?list=...&token=...` | The unsubscribe link of an alert email. An HTML page with one Confirm button. It changes nothing. A bad link answers 400. |
+| `POST /v1/unsubscribe` | Sets the watch list of the link to delivery `poll`. Form body `list=...&token=...` (the button) or JSON `{"list", "token"}`. No API key: the signed token is the proof. |
 | `GET /badge/{owner}/{repo}.svg` | The README badge of one public repository, from the last result its GitHub Action reported. See [README badge](#readme-badge). |
 | `POST /v1/action/report` | The GitHub Action reports its result for the badge. Auth is the workflow run's GitHub OIDC token, not an API key. |
 | `GET /v1/status` | Each enabled source with `last_run_at`, `last_ok_at` and `last_error`, plus the newest feed `cursor` and the state of the X posts (`social`). |
@@ -192,7 +194,7 @@ Upload your lockfiles once and get a webhook when a new advisory affects one of 
 
 The stored set does not change `GET /v1/watchlists/{id}/events`: a polled list still reads its filter. The free plan stores up to 2,000 dependencies per list (the plan row's `max_watch_dependencies`). Over it, the answer is 413 `{"error": "dependency limit reached", "max_watch_dependencies": 2000, "dependencies": <count>}` and nothing is stored. The body cap is the `/v1/check` cap (2 MB, `check.max_body_bytes`). A list that is not yours answers 404. `DELETE /v1/watchlists/{id}` deletes the stored set with the list.
 
-From a project directory, `npx tocsin watch --upload` uploads the lockfiles there to your key's watch list named `default` and makes that list (polled) when it does not exist. Set it to webhook delivery with `PATCH /v1/watchlists/{id}`. `npx tocsin watch` then prints `watching N dependencies, last delivery at ...` before it polls.
+From a project directory, `npx tocsin watch --upload` uploads the lockfiles there to your key's watch list named `default` and makes that list (polled) when it does not exist. Set it to webhook delivery with `PATCH /v1/watchlists/{id}`, or to email delivery with `npx tocsin watch --email`. `npx tocsin watch` then prints `watching N dependencies, last delivery at ...` before it polls.
 
 ## Webhook delivery
 
@@ -260,7 +262,22 @@ Fix your endpoint, then send `POST /v1/watchlists/{id}/resume`. It answers the h
 
 ### Delivery log
 
-`GET /v1/watchlists/{id}/deliveries` answers `{"deliveries": [...]}`, the 100 newest by feed cursor. Each item has `advisory_id`, `cursor`, `status` (`pending`, `sending`, `delivered`, `failed` or `skipped`), `attempt` (attempts made), `last_code` (the last HTTP status, `null` when there was no answer), `last_error` (`blocked_host`, `dns_failed`, `network`, `secret_unreadable` or `dead_letter` when there was no HTTP status), `next_at` (the next attempt time, only for `pending`) and `delivered_at`. `DELETE /v1/watchlists/{id}` also deletes its deliveries. Skipped rows are deleted after 90 days. Delivered and failed rows are kept while the watch list exists, because they are the record that stops a second send.
+`GET /v1/watchlists/{id}/deliveries` answers `{"deliveries": [...]}`, the 100 newest by feed cursor. Each item has `advisory_id`, `cursor`, `status` (`pending`, `sending`, `delivered`, `failed` or `skipped`), `attempt` (attempts made), `last_code` (the last HTTP status, `null` when there was no answer), `last_error` (`blocked_host`, `dns_failed`, `network`, `secret_unreadable` or `dead_letter` when there was no HTTP status; on an email list `mail_cap_key`, `mail_cap_day`, `mail_send` or `no_recipient`, see [Email delivery](#email-delivery)), `next_at` (the next attempt time, only for `pending`) and `delivered_at`. `DELETE /v1/watchlists/{id}` also deletes its deliveries. Skipped rows are deleted after 90 days. Delivered and failed rows are kept while the watch list exists, because they are the record that stops a second send.
+
+## Email delivery
+
+A watch list can send its alerts by email instead. Set `"delivery": "email"` on create (`POST /v1/watchlists`) or on an existing list (`PATCH /v1/watchlists/{id}` with `{"delivery": "email"}`). From a project directory, `npx tocsin watch --email` sets it on your key's list named `default` and makes that list when it does not exist. Email alerts are free. Filter lists and lockfile lists both work.
+
+- The mail goes to the email of the API key that owns the list. That is the address you confirmed when you got the key. No other address is accepted: a body with `email`, `email_to`, `to` or `address` answers 400 `{"error": "email delivery goes to the confirmed email of the API key; no other address is accepted"}`. `webhook_url` with `email` answers 400 too.
+- After each ingest run (every 10 minutes), Tocsin finds the new matches of the list with the same rules as webhook delivery (the stored cursor, the 30-day history rule, the KEV exception, a lockfile list's stored set). All due matches of one list in one run go into ONE plain-text email. At most 100 advisories go in one email (the settings row `mail.alerts_max_items`); the rest go in the next run's email.
+- The subject has the count and the worst severity, for example `Tocsin: 3 new advisories for "default", worst: critical`. The body has one block per advisory, worst first: the package or product, your version (from the lockfile, or the runtime version in the filter, else `not given`), the fixed version, the severity, `exploited: yes` or `no`, the source link and the advisory page link. The text is built from the stored advisory, never by a model.
+- Caps: at most 20 alert emails per API key per UTC day (`mail.alerts_per_key_per_day`). Alert emails also count against the daily mail cap of the service (`mail.daily_send_cap`), the same cap as the key sign-up mails. Over a cap, no email goes out: the matches wait as `pending` with `last_error` `mail_cap_key` or `mail_cap_day` and go out in one email after the next UTC midnight.
+- Each (list, advisory) pair goes out in at most one delivered email, as for webhooks. A failed send (`last_error` `mail_send`) is retried with the webhook backoff: after 1 minute, 5 minutes, 30 minutes, 2 hours and 12 hours, and then the pair is marked `failed` and is not sent again. A failed send does not pause the list. If the API key was deleted, the pairs are marked `failed` with `last_error` `no_recipient`. Email delivery is at-least-once: if Tocsin sends the mail and then fails to record `delivered`, the same advisories can come again once in a later email.
+- `GET /v1/watchlists/{id}/deliveries` shows email deliveries with the same fields. `last_code` is always `null` for email.
+
+### Unsubscribe
+
+Every alert email ends with a `Stop these emails:` link to `/v1/unsubscribe?list=<id>&token=<token>`. The token is signed for that one list and does not expire. Opening the link (`GET`) only shows a Confirm page, so a mail scanner that opens it changes nothing. The Confirm button sends `POST /v1/unsubscribe`. It sets the list to delivery `poll` and answers a done page. An agent can send the same POST with JSON `{"list": "<id>", "token": "<token>"}` and gets `200 {"id": "<id>", "delivery": "poll"}`. A list that is already off email gets the same answer, so a repeat click is safe. A bad token answers 400 and changes nothing. A POST with an `Origin` header of another site answers 403. The list and its stored cursor stay; only the delivery changes. Matches that were waiting for the next email are not sent. To turn email back on, `PATCH` the list again.
 
 ## Connect command
 

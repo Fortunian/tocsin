@@ -2,7 +2,7 @@ import type { Env } from "../env";
 import { decryptSecret, loadKek } from "../lib/secret-box";
 import { getSettingInt, getSettingIntList } from "../lib/settings";
 import { checkWebhookUrl } from "../watchlists/webhook-url";
-import type { DeliveryMessage } from "./enqueue";
+import { NOT_EMAIL_LIST_GUARD, type DeliveryMessage } from "./enqueue";
 import { FALLBACK_DNS_CACHE_SECONDS, checkHost } from "./resolve";
 import { eventId, signatureHeaders } from "./sign";
 
@@ -27,10 +27,13 @@ export const DLQ_QUEUE = "deliveries-dlq";
 // The claim. A pending row that is due, or a sending row whose lease ended,
 // moves to sending with a new lease. No row back: delivered, failed, skipped,
 // not due yet, another consumer holds it, or the list is paused (its rows
-// stay as they are, so a pause burns no attempt). No HTTP call is made then.
+// stay as they are, so a pause burns no attempt), or the list is an email
+// list (TCS-126: the mail pass sends its rows; a message from before a
+// webhook->email switch claims nothing). No HTTP call is made then.
 export const CLAIM_SQL = `UPDATE deliveries SET status = 'sending', next_at = ?
   WHERE watchlist_id = ? AND advisory_id = ? AND status IN ('pending', 'sending') AND next_at <= ?
     AND NOT EXISTS (SELECT 1 FROM watchlists w WHERE w.id = deliveries.watchlist_id AND w.paused_at IS NOT NULL)
+    AND ${NOT_EMAIL_LIST_GUARD}
   RETURNING attempt`;
 
 // affected_json is set on rows of the dependency match pass (TCS-37).

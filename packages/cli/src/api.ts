@@ -64,6 +64,15 @@ export class Api {
     });
   }
 
+  /** PATCHes a list's delivery mode. It sends no webhook URL, so the CLI uses it for `email` only. */
+  setDelivery(id: string, delivery: string): Promise<ApiResult> {
+    return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ delivery }),
+    });
+  }
+
   getWatchlist(id: string): Promise<ApiResult> {
     return this.send(`${this.base}/v1/watchlists/${encodeURIComponent(id)}`, { method: "GET", headers: this.headers() });
   }

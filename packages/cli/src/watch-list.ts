@@ -1,4 +1,4 @@
-// `tocsin watch --upload` and the `watch` status line: the key's default watch
+// `tocsin watch --upload`, `tocsin watch --email` and the `watch` status line: the key's default watch
 // list (the list named exactly "default") and its dependency set.
 import { Api, describeFailure, type ApiResult } from "./api.js";
 import type { Io } from "./io.js";
@@ -61,10 +61,10 @@ export async function statusLine(api: Api): Promise<string> {
 }
 
 // One stderr line. A 413 names the plan limit from the answer body.
-function failureLine(f: ApiFailure): string {
+function failureLine(flag: string, f: ApiFailure): string {
   const b = f.result.body;
   const limit = f.result.status === 413 && isObject(b) && typeof b.max_watch_dependencies === "number" ? ` (limit ${b.max_watch_dependencies} dependencies)` : "";
-  return `watch --upload failed: ${f.message}${limit}`;
+  return `watch ${flag} failed: ${f.message}${limit}`;
 }
 
 /** `watch --upload`: exit 0 uploaded, 2 no key or no lockfile, 3 the API call failed. It does not poll. */
@@ -82,14 +82,41 @@ export async function runUpload(io: Io): Promise<number> {
   const api = new Api(io);
   try {
     // No delivery field: the server makes a poll list. The user sets a webhook with PATCH.
-    const list = (await findDefaultList(api)) ?? okBody(await api.createWatchlist(DEFAULT_LIST_NAME), isListItem);
+    const list = await defaultListOrCreate(api);
     const answer = okBody(await api.uploadLockfiles(list.id, lockfiles), isUploadAnswer);
     io.out(`uploaded ${answer.dependencies} dependencies to watch list ${DEFAULT_LIST_NAME} (${list.id}), ${answer.affected.length} affected now`);
     io.out(await statusLine(api));
     return 0;
   } catch (e) {
     if (!(e instanceof ApiFailure)) throw e;
-    io.err(failureLine(e));
+    io.err(failureLine("--upload", e));
+    return 3;
+  }
+}
+
+/** The key's default list; makes it (poll delivery) when the key has none. Throws ApiFailure. */
+async function defaultListOrCreate(api: Api): Promise<ListItem> {
+  return (await findDefaultList(api)) ?? okBody(await api.createWatchlist(DEFAULT_LIST_NAME), isListItem);
+}
+
+/**
+ * `watch --email`: sets the default list's delivery to email. The mail goes
+ * to the email of the API key, so the CLI sends no address. Exit 0 set, 2 no key, 3 the API call failed.
+ */
+export async function runEmail(io: Io): Promise<number> {
+  if (!io.env.TOCSIN_API_KEY) {
+    io.err("tocsin watch: --email needs TOCSIN_API_KEY (a watch list belongs to a key)");
+    return 2;
+  }
+  const api = new Api(io);
+  try {
+    const list = await defaultListOrCreate(api);
+    okBody(await api.setDelivery(list.id, "email"), (b): b is { delivery: "email" } => isObject(b) && b.delivery === "email");
+    io.out(`email alerts on for watch list ${DEFAULT_LIST_NAME} (${list.id}); they go to the email of your API key`);
+    return 0;
+  } catch (e) {
+    if (!(e instanceof ApiFailure)) throw e;
+    io.err(failureLine("--email", e));
     return 3;
   }
 }
