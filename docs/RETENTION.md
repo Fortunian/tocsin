@@ -16,7 +16,15 @@ Kept forever. One row per `(cve, advisory_id)`: every CVE id of an advisory, wri
 
 ## sources
 
-A fixed set of rows (12 today: the 10 ingesters `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
+A fixed set of rows (13 today: the 11 ingesters `osv`, `nvd`, `kev`, `epss`, `node-runtime`, `node-eol`, `php-runtime`, `python-runtime`, `deno-runtime`, `bun-runtime`, `cvelist`, plus `mail` and `social-x`). `mail` (TCS-94, enabled 0) is the warning channel of the mail seam, not an ingester: an unsigned send overwrites its `last_warning` and `last_run_at` in place. `social-x` (TCS-106, enabled 0) is the status channel of the X post lane: each enabled run overwrites its `last_run_at` and `last_error` in place. It does not grow. `last_error` is overwritten on each run, never appended, so the row does not grow either. `last_warning` (TCS-50) is one value, overwritten by the next run that has a warning and kept by a run with none, cut to 1,000 chars. `coverage_since` (TCS-32) is one value per row, written once when the source has read its whole history (for `osv`: when every enabled ecosystem has a done `backfill` row) and never moved after that. No delete job.
+
+## product_catalog
+
+A fixed set of reference rows (TCS-124, migration 0039): one row per product we watch, keyed by the CPE `vendor:product`. There are 20 rows today, and fewer than 200 are expected in 12 months. The rows are added by migrations only and do not grow with traffic. A product is switched off with `enabled = 0` and is never deleted, because its advisories keep its id in `component`. No delete job, the same rule as `sources`.
+
+## product_aliases
+
+A fixed set of reference rows (TCS-124, migration 0039): every name that resolves to a `product_catalog` row (the catalog id, the names a user types, and one CNA `vendor|product` pair per CVE record read), in trimmed lowercase form. Fewer than 3,000 rows are expected in 12 months. The rows are added by migrations only and do not grow with traffic. An alias of a disabled product resolves to nothing, so it is kept. No delete job, the same rule as `sources`.
 
 ## backfill
 

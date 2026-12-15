@@ -7,6 +7,7 @@ import { DEFAULT_LIMIT, MAX_LIMIT } from "../feed/query";
 import { jsonUtf8 } from "../lib/http";
 import { encryptSecret, loadKek } from "../lib/secret-box";
 import { getSettingInt } from "../lib/settings";
+import { getSettingText } from "../lib/settings-text";
 import { requireApiKey, type AuthEnv } from "../middleware/auth";
 import { keyRateLimit } from "../middleware/ratelimit";
 import { newWebhookSecret } from "../queue/sign";
@@ -19,7 +20,7 @@ import {
   MATCH_REWIND_SQL,
   dependencyRow,
 } from "../watchlists/dependencies";
-import { FALLBACK_MAX_URL_LENGTH, parseDelivery, parseWatchlistBody, type WatchlistFilter } from "../watchlists/filter";
+import { FALLBACK_MAX_URL_LENGTH, parseDelivery, parseEcosystemList, parseWatchlistBody, type WatchlistFilter } from "../watchlists/filter";
 import { buildWatchlistEventsQuery } from "../watchlists/query";
 
 // Code fallback only. The live cap is settings.watchlists.max_body_bytes.
@@ -122,10 +123,21 @@ async function readBody(c: Ctx): Promise<[unknown, number]> {
   ]);
 }
 
+// POST also reads the settings row watchlists.extra_ecosystems (TCS-124), in
+// the same Promise.all, so the create path adds no sequential await. Code
+// fallback "": no extra ecosystem name.
+async function readCreateBody(c: Ctx): Promise<[unknown, number, string]> {
+  return Promise.all([
+    c.req.json().catch(() => NOT_JSON),
+    getSettingInt(c.env.DB, "webhooks.max_url_length", FALLBACK_MAX_URL_LENGTH),
+    getSettingText(c.env.DB, "watchlists.extra_ecosystems", ""),
+  ]);
+}
+
 watchlists.post("/", capBody, async (c) => {
-  const [body, maxUrlLength] = await readBody(c);
+  const [body, maxUrlLength, extraEcosystems] = await readCreateBody(c);
   if (body === NOT_JSON) return answer(c, { error: "body must be JSON" }, 400);
-  const parsed = parseWatchlistBody(body, maxUrlLength);
+  const parsed = parseWatchlistBody(body, maxUrlLength, parseEcosystemList(extraEcosystems));
   if (!parsed.ok) return answer(c, { error: parsed.error }, 400);
 
   const { id: keyId, limits } = c.var.apiKey;

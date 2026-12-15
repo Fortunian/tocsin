@@ -2,6 +2,7 @@
 // matches a dependency. The keys go in as one JSON parameter per chunk, because
 // D1 allows at most 100 bound parameters per statement.
 import { baseEcosystem } from "../ingest/osv";
+import { PRODUCT_SQL } from "../ingest/product-catalog";
 import { normalizePypiName } from "./match/pep440";
 import type { Dependency } from "./parsers";
 
@@ -42,6 +43,20 @@ export const PYPI_CANDIDATE_SQL =
 export const GO_RUNTIME_CANDIDATE_SQL =
   "SELECT doc_json FROM advisories WHERE +ecosystem = 'Go' AND " +
   "(component IN ('stdlib', 'toolchain') OR (component >= 'cmd/' AND component < 'cmd0'))";
+
+// Product checks (TCS-124). Both bind one JSON array of alias keys
+// (productAliasKey form). The resolve read is the alias PK seek plus the
+// catalog PK seek; a disabled catalog row resolves to nothing.
+export const PRODUCT_RESOLVE_SQL = PRODUCT_SQL.resolveAliases;
+
+// The product rows of the resolved aliases: the same (component, ecosystem)
+// shape as CANDIDATE_SQL, served by idx_advisories_component_ecosystem
+// (tests/routes/check-plan.tcs-124.test.ts). The request keys drive the
+// join, the same as PRODUCT_RESOLVE_SQL, with and without ANALYZE.
+export const PRODUCT_CANDIDATE_SQL =
+  "SELECT doc_json FROM advisories WHERE (component, ecosystem) IN " +
+  "(SELECT a.product_id, 'product' FROM json_each(?) k CROSS JOIN product_aliases a ON a.alias = k.value " +
+  "CROSS JOIN product_catalog c ON c.id = a.product_id WHERE c.enabled = 1)";
 
 export type CandidateKey = [ecosystem: string, component: string];
 

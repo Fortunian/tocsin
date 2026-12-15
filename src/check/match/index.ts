@@ -5,6 +5,7 @@ import type { Advisory } from "../../schema/advisory";
 import { apkComparator } from "./apk";
 import { cargoComparator } from "./cargo";
 import { composerComparator } from "./composer";
+import { dottedComparator } from "./dotted";
 import { dpkgComparator } from "./dpkg";
 import { gemComparator } from "./gem";
 import { goComparator, goRuntimeComparator } from "./gomod";
@@ -42,12 +43,28 @@ const COMPARATORS: Record<string, Comparator> = {
   Debian: dpkgComparator,
 };
 
+// The comparators a product_catalog row names in its `comparator` column
+// (TCS-124). Keyed by comparator name, not by ecosystem, so `dotted` is never
+// an accepted /v1/check ecosystem (plan ASSUMPTIONS A2).
+export const NAMED_COMPARATORS: Record<string, Comparator> = {
+  dotted: dottedComparator,
+};
+
 // A release-scoped base takes its comparator only with a non-empty release
 // (Debian:12); every other name must match exactly (no suffix).
 function comparatorFor(ecosystem: string): Comparator | undefined {
   const base = baseEcosystem(ecosystem);
   const key = RELEASE_SCOPED.has(base) ? (ecosystem.length > base.length + 1 ? base : undefined) : ecosystem;
   return key !== undefined && Object.hasOwn(COMPARATORS, key) ? COMPARATORS[key] : undefined;
+}
+
+/**
+ * The ecosystem names of the comparator map. Alpine and Debian are in it as
+ * bases; a caller that needs a release suffix removes them (RELEASE_SCOPED).
+ * The named comparators (NAMED_COMPARATORS) are not ecosystems.
+ */
+export function matcherEcosystems(): string[] {
+  return Object.keys(COMPARATORS);
 }
 
 /** True when the matcher has version rules for this ecosystem name. */
@@ -69,11 +86,12 @@ function sameName(ecosystem: string, a: string, b: string): boolean {
   return a === b;
 }
 
-export function matchAdvisory(dep: Dependency, advisory: Advisory): MatchResult {
+// `cmp` (TCS-124): the comparator a product_catalog row names. With it the
+// matcher skips the ecosystem lookup; without it the behavior is unchanged.
+export function matchAdvisory(dep: Dependency, advisory: Advisory, cmp: Comparator | undefined = comparatorFor(dep.ecosystem)): MatchResult {
   if (!sameEcosystem(dep.ecosystem, advisory) || !sameName(dep.ecosystem, dep.name, advisory.component)) {
     return { affected: false };
   }
-  const cmp = comparatorFor(dep.ecosystem);
   if (!cmp) return { affected: false, skipped: "unsupported_ecosystem" };
   if (!cmp.valid(dep.version)) return { affected: false, skipped: "invalid_version" };
 

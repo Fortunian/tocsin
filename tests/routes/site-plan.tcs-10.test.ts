@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildEventsQuery } from "../../src/feed/query";
 import { STATUS_CURSOR_SQL, STATUS_SOURCES_SQL } from "../../src/site/data";
+import { SOURCES } from "../worker/seeded.tcs-124";
 import { idFor, seed, type SeedRow } from "./seed.tcs-3";
 
 // EXPLAIN QUERY PLAN on the reads the site runs, over 2,000 seeded advisories.
@@ -37,9 +38,10 @@ describe("site query plans on 2,000 advisories", () => {
     expect(p).not.toMatch(/SCAN advisories(?! USING)/);
   });
 
-  it("the sources read is a 12-row table (10 ingesters plus the disabled mail row, TCS-94, and the disabled social-x row, TCS-106) and needs no index", async () => {
+  it("the sources read is a small table (the seeded ingesters of tests/worker/sources.d plus the disabled mail row, TCS-94, and the disabled social-x row, TCS-106) and needs no index", async () => {
     const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM sources").first<{ n: number }>();
-    expect(n?.n).toBe(12);
+    // TCS-124: 11 ingesters (cvelist added) + mail + social-x = 13.
+    expect(n?.n).toBe(SOURCES.length + 2);
     expect(STATUS_SOURCES_SQL).toContain("WHERE enabled = 1");
   });
 });

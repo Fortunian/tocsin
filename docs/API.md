@@ -77,6 +77,8 @@ The answer is `{ "checked": <int>, "affected": [...], "skipped": [...], "feed_cu
 
 A Node.js version on a release line past its end of life (from the [nodejs/Release schedule](https://github.com/nodejs/Release)) is affected by one advisory for that line, severity `high`, `fixed_in` null: the line gets no security fixes, and the action names the lowest supported LTS line.
 
+<!-- include docs/api/products -->
+
 ### Status
 
 `GET /v1/status` answers:
@@ -176,7 +178,7 @@ Other answers of the key routes: 400 for a bad body or a malformed token, 429 ov
 
 Limits come from your plan row. The free plan, the only plan today, allows 25 watch lists and 2,000 components per list. Over a limit the answer is 403 with the limit in the body: `{"error": "watch list limit reached", "max_watchlists": 25}` or `{"error": "component limit reached", "max_components": 2000}`. A body over 1 MB (`watchlists.max_body_bytes`) answers 413. A list that is not yours answers 404.
 
-Input caps on `POST /v1/watchlists`: `name` is at most 100 characters; every other string is at most 200 characters; `ecosystems` holds at most 20 values, each one of `npm`, `PyPI`, `Go`, `Packagist`, `crates.io`, `RubyGems`, `node`, `php`, `python`, `go`, `deno`, `bun`; `runtimes` holds at most 10 entries; the stored filter is at most 64 KB as JSON. A value over a cap answers 400 and the error names the field. `GET /v1/watchlists` answers at most your plan's watch list count (25 on the free plan).
+Input caps on `POST /v1/watchlists`: `name` is at most 100 characters; every other string is at most 200 characters; `ecosystems` holds at most 20 values, each one of `npm`, `node`, `deno`, `bun`, `PyPI`, `python`, `Packagist`, `php`, `Go`, `go`, `crates.io`, `RubyGems`, `Maven`, `NuGet`, `Hex`, `Pub`, plus any name in the settings row `watchlists.extra_ecosystems` (a comma list, empty by default); `runtimes` holds at most 10 entries; the stored filter is at most 64 KB as JSON. A value over a cap answers 400 and the error names the field. `GET /v1/watchlists` answers at most your plan's watch list count (25 on the free plan).
 
 A key that is not used for 365 days is deleted with its watch lists.
 

@@ -1,5 +1,6 @@
+import { matcherEcosystems } from "../check/match";
 import { isMinSeverity, type MinSeverity } from "../feed/query";
-import { DEFAULT_ECOSYSTEMS } from "../ingest/osv";
+import { RELEASE_SCOPED } from "../ingest/osv";
 import { checkWebhookUrl } from "./webhook-url";
 
 // Input caps. They bound one stored row and, with plans.max_watchlists, the
@@ -9,8 +10,19 @@ export const MAX_STRING_CHARS = 200;
 export const MAX_ECOSYSTEMS = 20;
 export const MAX_RUNTIMES = 10;
 export const MAX_FILTER_BYTES = 65_536;
-// The OSV ecosystems we ingest plus the runtime names (CLAUDE.md, Naming).
-export const KNOWN_ECOSYSTEMS: ReadonlySet<string> = new Set([...DEFAULT_ECOSYSTEMS, "node", "php", "python", "go", "deno", "bun"]);
+// The ecosystem names a watch list accepts (TCS-124): every name of the
+// matcher's comparator map (OSV ecosystems and runtime names), minus the
+// release-scoped bases (Alpine and Debian need a release suffix), plus the
+// names of the settings row watchlists.extra_ecosystems (a comma list; no row
+// means no extra name). No code constant holds the set.
+export function knownEcosystems(extra: readonly string[]): ReadonlySet<string> {
+  return new Set([...matcherEcosystems().filter((e) => !RELEASE_SCOPED.has(e)), ...extra]);
+}
+
+// The settings row watchlists.extra_ecosystems as a list: trimmed, no blanks.
+export function parseEcosystemList(raw: string): string[] {
+  return raw.split(",").map((s) => s.trim()).filter((s) => s !== "");
+}
 
 // The stored filter of one watch list (watchlists.filter_json).
 export interface WatchlistFilter {
@@ -60,10 +72,11 @@ function stringList(v: unknown, field: string): string[] | string {
   return list;
 }
 
-function checkEcosystems(list: string[]): string | null {
+function checkEcosystems(list: string[], extra: readonly string[]): string | null {
   if (list.length > MAX_ECOSYSTEMS) return `ecosystems: at most ${MAX_ECOSYSTEMS} values`;
-  const unknown = list.find((e) => !KNOWN_ECOSYSTEMS.has(e));
-  if (unknown !== undefined) return `ecosystems: unknown value ${JSON.stringify(unknown)}; known: ${[...KNOWN_ECOSYSTEMS].join(", ")}`;
+  const known = knownEcosystems(extra);
+  const unknown = list.find((e) => !known.has(e));
+  if (unknown !== undefined) return `ecosystems: unknown value ${JSON.stringify(unknown)}; known: ${[...known].join(", ")}`;
   return null;
 }
 
@@ -85,7 +98,8 @@ function parseRuntimes(v: unknown): Record<string, string> | string {
 
 // Validates a POST /v1/watchlists body. Wrong types are an error, never
 // dropped. Lists are trimmed, emptied of blanks and deduplicated.
-export function parseWatchlistBody(body: unknown, maxUrlLength: number = FALLBACK_MAX_URL_LENGTH): ParsedWatchlist {
+// extraEcosystems is the settings row watchlists.extra_ecosystems as a list.
+export function parseWatchlistBody(body: unknown, maxUrlLength: number = FALLBACK_MAX_URL_LENGTH, extraEcosystems: readonly string[] = []): ParsedWatchlist {
   if (body === null || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "body must be a JSON object" };
   const b = body as Record<string, unknown>;
 
@@ -95,7 +109,7 @@ export function parseWatchlistBody(body: unknown, maxUrlLength: number = FALLBAC
 
   const ecosystems = stringList(b.ecosystems, "ecosystems");
   if (typeof ecosystems === "string") return { ok: false, error: ecosystems };
-  const ecoError = checkEcosystems(ecosystems);
+  const ecoError = checkEcosystems(ecosystems, extraEcosystems);
   if (ecoError) return { ok: false, error: ecoError };
   const components = stringList(b.components, "components");
   if (typeof components === "string") return { ok: false, error: components };

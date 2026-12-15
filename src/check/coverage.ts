@@ -61,6 +61,13 @@ const RUNTIME_SOURCES: Record<string, string> = {
   bun: "bun-runtime",
 };
 
+// Product checks (TCS-124, plan ASSUMPTIONS A4): `since` is the cvelist
+// cursor start (sources.cvelist.coverage_since). The history is complete only
+// when a backfill row `product` has done_at; a later wave writes that row. So
+// a product with no finding is partial_coverage, never clean.
+export const PRODUCT_ECOSYSTEM = "product";
+const PRODUCT_SOURCE = "cvelist";
+
 export function coverageOwner(ecosystem: string): CoverageOwner {
   if (ecosystem === "go") return { table: "backfill", key: "Go" };
   if (Object.hasOwn(RUNTIME_SOURCES, ecosystem)) return { table: "sources", key: RUNTIME_SOURCES[ecosystem] };
@@ -101,6 +108,10 @@ export function coverageFor(ecosystems: string[], rows: CoverageRows): Coverage[
   const sources = new Map(rows.sources.map((r) => [r.id, r]));
   const holds = new Map((rows.held ?? []).map((h) => [h.source, h]));
   return [...new Set(ecosystems)].sort(byEcosystem).map((ecosystem) => {
+    if (ecosystem === PRODUCT_ECOSYSTEM) {
+      const done = backfill.get(PRODUCT_ECOSYSTEM);
+      return { ecosystem, since: sources.get(PRODUCT_SOURCE)?.coverage_since ?? null, complete: done !== undefined && done.done_at !== null };
+    }
     const owner = coverageOwner(ecosystem);
     if (owner.table === "backfill") {
       const r = backfill.get(owner.key);

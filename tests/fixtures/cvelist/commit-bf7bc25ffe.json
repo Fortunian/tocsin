@@ -1,0 +1,192 @@
+{
+  "sha": "bf7bc25ffefd10642d984e15149cd175e4a5f6d8",
+  "node_id": "C_kwDOGz1ettoAKGJmN2JjMjVmZmVmZDEwNjQyZDk4NGUxNTE0OWNkMTc1ZTRhNWY2ZDg",
+  "commit": {
+    "author": {
+      "name": "cvelistV5 Github Action",
+      "email": "github_action@example.com",
+      "date": "2026-12-15T03:26:48Z"
+    },
+    "committer": {
+      "name": "cvelistV5 Github Action",
+      "email": "github_action@example.com",
+      "date": "2026-12-15T03:26:48Z"
+    },
+    "message": "11 changes (7 new | 4 updated):\n      - 7 new CVEs:  CVE-2026-131917, CVE-2026-131918, CVE-2026-137151, CVE-2026-141257, CVE-2026-144713, CVE-2026-144716, CVE-2026-151471\n      - 4 updated CVEs: CVE-2026-125935, CVE-2026-127228, CVE-2026-127229, CVE-2026-127230",
+    "tree": {
+      "sha": "1984949e0ab1149d7545c00b701b445dbddf5aab",
+      "url": "https://api.github.com/repos/CVEProject/cvelistV5/git/trees/1984949e0ab1149d7545c00b701b445dbddf5aab"
+    },
+    "url": "https://api.github.com/repos/CVEProject/cvelistV5/git/commits/bf7bc25ffefd10642d984e15149cd175e4a5f6d8",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/CVEProject/cvelistV5/commits/bf7bc25ffefd10642d984e15149cd175e4a5f6d8",
+  "html_url": "https://github.com/CVEProject/cvelistV5/commit/bf7bc25ffefd10642d984e15149cd175e4a5f6d8",
+  "comments_url": "https://api.github.com/repos/CVEProject/cvelistV5/commits/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/comments",
+  "author": null,
+  "committer": null,
+  "parents": [
+    {
+      "sha": "12e8a834ddbf25b74d4f33a04069c0fcec355438",
+      "url": "https://api.github.com/repos/CVEProject/cvelistV5/commits/12e8a834ddbf25b74d4f33a04069c0fcec355438",
+      "html_url": "https://github.com/CVEProject/cvelistV5/commit/12e8a834ddbf25b74d4f33a04069c0fcec355438"
+    }
+  ],
+  "stats": {
+    "total": 1957,
+    "additions": 1670,
+    "deletions": 287
+  },
+  "files": [
+    {
+      "sha": "8786e425eb2173dbc9f21d97356ec81eaca416b2",
+      "filename": "cves/2026/125xxx/CVE-2026-125935.json",
+      "status": "modified",
+      "additions": 64,
+      "deletions": 96,
+      "changes": 160,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F125xxx%2FCVE-2026-125935.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F125xxx%2FCVE-2026-125935.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F125xxx%2FCVE-2026-125935.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "a312212917c66d041d17127834b79d2e761bf47d",
+      "filename": "cves/2026/127xxx/CVE-2026-127228.json",
+      "status": "modified",
+      "additions": 104,
+      "deletions": 53,
+      "changes": 157,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127228.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127228.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F127xxx%2FCVE-2026-127228.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "a71953bfd195014258a0aba948570154cffaee89",
+      "filename": "cves/2026/127xxx/CVE-2026-127229.json",
+      "status": "modified",
+      "additions": 104,
+      "deletions": 53,
+      "changes": 157,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127229.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127229.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F127xxx%2FCVE-2026-127229.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "f70e2366d95cd0a562e38a4edf74e6837ce52f11",
+      "filename": "cves/2026/127xxx/CVE-2026-127230.json",
+      "status": "modified",
+      "additions": 104,
+      "deletions": 53,
+      "changes": 157,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127230.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F127xxx%2FCVE-2026-127230.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F127xxx%2FCVE-2026-127230.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "580ee5441b5e614b2112cb56a5bf19740e257c8a",
+      "filename": "cves/2026/131xxx/CVE-2026-131917.json",
+      "status": "added",
+      "additions": 92,
+      "deletions": 0,
+      "changes": 92,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F131xxx%2FCVE-2026-131917.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F131xxx%2FCVE-2026-131917.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F131xxx%2FCVE-2026-131917.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "86860de0a6024f05aa63764c59aba0cfd250bed8",
+      "filename": "cves/2026/131xxx/CVE-2026-131918.json",
+      "status": "added",
+      "additions": 92,
+      "deletions": 0,
+      "changes": 92,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F131xxx%2FCVE-2026-131918.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F131xxx%2FCVE-2026-131918.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F131xxx%2FCVE-2026-131918.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "cf399f4cfab11d8b40abb01f64bb74a8d57524e8",
+      "filename": "cves/2026/137xxx/CVE-2026-137151.json",
+      "status": "added",
+      "additions": 307,
+      "deletions": 0,
+      "changes": 307,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F137xxx%2FCVE-2026-137151.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F137xxx%2FCVE-2026-137151.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F137xxx%2FCVE-2026-137151.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "ef49cbdfa76baadc84c2e9f7b51d21f894bcf6c5",
+      "filename": "cves/2026/141xxx/CVE-2026-141257.json",
+      "status": "added",
+      "additions": 308,
+      "deletions": 0,
+      "changes": 308,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F141xxx%2FCVE-2026-141257.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F141xxx%2FCVE-2026-141257.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F141xxx%2FCVE-2026-141257.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "c42f8cb839887d70d3806fce9fa5c2e5f230c8b1",
+      "filename": "cves/2026/144xxx/CVE-2026-144713.json",
+      "status": "added",
+      "additions": 92,
+      "deletions": 0,
+      "changes": 92,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F144xxx%2FCVE-2026-144713.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F144xxx%2FCVE-2026-144713.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F144xxx%2FCVE-2026-144713.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "f2019c3665a25ad3c325a642c2c71ff4c86716aa",
+      "filename": "cves/2026/144xxx/CVE-2026-144716.json",
+      "status": "added",
+      "additions": 92,
+      "deletions": 0,
+      "changes": 92,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F144xxx%2FCVE-2026-144716.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F144xxx%2FCVE-2026-144716.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F144xxx%2FCVE-2026-144716.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "114853f65cdc6e18e552eb429b5dc191ed939757",
+      "filename": "cves/2026/151xxx/CVE-2026-151471.json",
+      "status": "added",
+      "additions": 181,
+      "deletions": 0,
+      "changes": 181,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F151xxx%2FCVE-2026-151471.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2F2026%2F151xxx%2FCVE-2026-151471.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2F2026%2F151xxx%2FCVE-2026-151471.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "72a03585c5dd47e9675357af4cc2bf086c82d10e",
+      "filename": "cves/delta.json",
+      "status": "modified",
+      "additions": 55,
+      "deletions": 18,
+      "changes": 73,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2Fdelta.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2Fdelta.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2Fdelta.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    },
+    {
+      "sha": "793c84ba1905e5347d84f77689be6336ff3e6229",
+      "filename": "cves/deltaLog.json",
+      "status": "modified",
+      "additions": 75,
+      "deletions": 14,
+      "changes": 89,
+      "blob_url": "https://github.com/CVEProject/cvelistV5/blob/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2FdeltaLog.json",
+      "raw_url": "https://github.com/CVEProject/cvelistV5/raw/bf7bc25ffefd10642d984e15149cd175e4a5f6d8/cves%2FdeltaLog.json",
+      "contents_url": "https://api.github.com/repos/CVEProject/cvelistV5/contents/cves%2FdeltaLog.json?ref=bf7bc25ffefd10642d984e15149cd175e4a5f6d8"
+    }
+  ]
+}

@@ -45,6 +45,16 @@ of `node`, `php`, `python`, `go`, `bun` and `deno`. It sends them to the Tocsin 
 - `feed_cursor`: the feed position at check time. To see advisories published after the check,
   run `npx tocsin latest --since <feed_cursor>`.
 
+## Self-hosted products
+
+The CLI checks lockfiles and runtimes. To check a self-hosted product (nginx, PostgreSQL, Redis and
+others in the Tocsin catalog), use the MCP tool `tocsin_check` with
+`products: [{"name": "nginx", "version": "1.25.3"}]`, or POST
+`{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}` to
+`https://tocsin.sh/v1/check`. A name outside the catalog comes back in `skipped[]` with reason
+`unknown_product`. Product history is partial (`coverage[]` has `complete: false`), so a product
+with no finding is not proven safe.
+
 ## What to do with the result
 
 1. Tell the user about `exploited` items and `critical` items first.

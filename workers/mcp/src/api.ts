@@ -28,10 +28,16 @@ export class TocsinApi {
   }
 
   checkRuntimes(runtimes: Record<string, string>): Promise<ApiResult> {
+    return this.checkJson({ runtimes });
+  }
+
+  // One JSON POST /v1/check: { dependencies?, runtimes? } (TCS-124 sends
+  // product dependencies this way).
+  checkJson(body: { dependencies?: { ecosystem: string; name: string; version: string }[]; runtimes?: Record<string, string> }): Promise<ApiResult> {
     return this.send(this.url("/v1/check"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ runtimes }),
+      body: JSON.stringify(body),
     });
   }
 

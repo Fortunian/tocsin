@@ -16,6 +16,13 @@ export interface AdvisorySource {
   url: string;
 }
 
+// The product as the source record names it (ecosystem "product", TCS-124).
+export interface AdvisoryProduct {
+  vendor: string;
+  product: string;
+  cpe?: string;
+}
+
 export interface Advisory {
   id: string;
   cve_ids: string[];
@@ -35,6 +42,7 @@ export interface Advisory {
   action: string;
   references: string[];
   sources: AdvisorySource[];
+  product?: AdvisoryProduct;
 }
 
 export type ValidateResult = { ok: true; value: Advisory } | { ok: false; errors: string[] };

@@ -25,6 +25,12 @@ export const checkInput = {
   lockfile_name: z.string().min(1).optional().describe("package-lock.json, pnpm-lock.yaml, yarn.lock, requirements.txt, go.sum, composer.lock, Cargo.lock, Gemfile.lock, pom.xml, gradle.lockfile, packages.lock.json, mix.lock, pubspec.lock"),
   lockfile_text: z.string().min(1).optional().describe("The full lockfile text"),
   runtimes: z.record(z.string(), z.string()).optional().describe('Runtime versions, for example {"node":"24.22.0"}'),
+  // 100 matches the API's page cap (CLAUDE.md rule 8); the API stays the authority on its body cap.
+  products: z
+    .array(z.object({ name: z.string().min(1), version: z.string().min(1) }))
+    .max(100)
+    .optional()
+    .describe('Self-hosted products, for example [{"name":"nginx","version":"1.25.3"}]. An unknown name comes back in skipped as unknown_product.'),
 };
 export const getInput = {
   id_or_cve: z.string().min(1).describe("A Tocsin advisory id or a CVE id"),
@@ -128,19 +134,26 @@ function worst(items: AffectedItem[]): AffectedItem {
 
 export async function check(api: TocsinApi, args: CheckArgs): Promise<ToolResult> {
   const hasRuntimes = args.runtimes !== undefined && Object.keys(args.runtimes).length > 0;
+  const hasProducts = args.products !== undefined && args.products.length > 0;
   const hasLockfile = args.lockfile_name !== undefined || args.lockfile_text !== undefined;
   if (hasLockfile && (!args.lockfile_name || !args.lockfile_text)) {
     return fail("Send lockfile_name and lockfile_text together; the API reads the file type from its name.", { error: "lockfile_name and lockfile_text go together" });
   }
-  if (!hasLockfile && !hasRuntimes) {
-    return fail('Nothing to check. Send lockfile_name + lockfile_text, or runtimes like {"node":"24.22.0"}.', { error: "nothing to check" });
+  if (!hasLockfile && !hasRuntimes && !hasProducts) {
+    return fail('Nothing to check. Send lockfile_name + lockfile_text, runtimes like {"node":"24.22.0"}, or products like [{"name":"nginx","version":"1.25.3"}].', { error: "nothing to check" });
   }
 
-  // The API takes lockfiles only as multipart and runtimes only as JSON or a
-  // query, so a call with both runs two checks in parallel and merges them.
+  // The API takes lockfiles only as multipart, and runtimes and product
+  // dependencies only as JSON (or runtimes as a query), so a call with a
+  // lockfile and JSON input runs two checks in parallel and merges them.
+  // Runtimes and products share one JSON body.
   const calls: Promise<ApiResult>[] = [];
   if (hasLockfile) calls.push(api.checkLockfile(args.lockfile_name!, args.lockfile_text!));
-  if (hasRuntimes) calls.push(api.checkRuntimes(args.runtimes!));
+  if (hasRuntimes && !hasProducts) calls.push(api.checkRuntimes(args.runtimes!));
+  if (hasProducts) {
+    const dependencies = args.products!.map((p) => ({ ecosystem: "product", name: p.name, version: p.version }));
+    calls.push(api.checkJson(hasRuntimes ? { dependencies, runtimes: args.runtimes! } : { dependencies }));
+  }
   const answers = await Promise.all(calls);
 
   const parts: CheckResult[] = [];

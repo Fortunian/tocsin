@@ -70,6 +70,11 @@ Or JSON:
 
 curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"npm","name":"left-pad","version":"1.3.0"}],"runtimes":{"node":"24.22.0"}}' ${BASE}/v1/check
 
+A self-hosted product (nginx, PostgreSQL, Redis ...): ecosystem "product", name = a product alias or vendor:product.
+A name with no catalog entry comes back in skipped with reason unknown_product:
+
+curl -H "Content-Type: application/json" -d '{"dependencies":[{"ecosystem":"product","name":"nginx","version":"1.25.3"}]}' ${BASE}/v1/check
+
 An OS package list (Alpine or Debian): the release plus the list text, from apk list --installed
 (Alpine) or dpkg-query -W -f='\${source:Package} \${Version}\\n' (Debian, source package names):
 
@@ -112,7 +117,7 @@ Claude Desktop (claude_desktop_config.json):
 Tools:
 
 - tocsin_latest   newest advisories; filters ecosystem, min_severity, exploited_only, limit (1..100, default 10)
-- tocsin_check    which dependencies are affected; lockfile_name + lockfile_text, and/or runtimes {"node":"24.22.0"}
+- tocsin_check    which dependencies are affected; lockfile_name + lockfile_text, and/or runtimes {"node":"24.22.0"}, and/or products [{"name":"nginx","version":"1.25.3"}]
 - tocsin_get      one advisory by Tocsin id or CVE id
 - tocsin_watchlist_events  new events on a watch list; needs an API key
 

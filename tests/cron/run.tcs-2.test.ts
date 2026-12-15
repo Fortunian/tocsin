@@ -5,6 +5,7 @@ import { runCron } from "../../src/cron/run";
 import worker from "../../src/index";
 import { defaultRegistry } from "../../src/ingest/registry";
 import type { Ingester, RunResult } from "../../src/ingest/types";
+import { SOURCES } from "../worker/seeded.tcs-124";
 
 interface SourceStatus {
   id: string;
@@ -130,8 +131,8 @@ describe("runCron with the ingest registry", () => {
     expect(await status(disabled)).toEqual({ id: disabled, last_run_at: null, last_ok_at: null, last_error: null });
   });
 
-  it("case 3b: the default registry has exactly the osv, nvd, kev, epss, node-runtime, node-eol, php-runtime, python-runtime, deno-runtime and bun-runtime ingesters", () => {
-    expect(Object.keys(defaultRegistry).sort()).toEqual(["bun-runtime", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"]);
+  it("case 3b: the default registry has exactly the ingesters of the seeded sources (tests/worker/sources.d/, TCS-124)", () => {
+    expect(Object.keys(defaultRegistry).sort()).toEqual(SOURCES);
     for (const [key, ingester] of Object.entries(defaultRegistry)) expect(ingester.id).toBe(key);
   });
 

@@ -82,7 +82,7 @@ describe("POST /v1/watchlists input caps", () => {
   const cases: [string, Record<string, unknown>, RegExp][] = [
     ["name over 100", { name: "n".repeat(101) }, /name/],
     ["ecosystem over 200", { name: "x", ecosystems: ["e".repeat(201)] }, /ecosystems/],
-    ["unknown ecosystem", { name: "x", ecosystems: ["npm", "Maven"] }, /ecosystems.*Maven/],
+    ["unknown ecosystem", { name: "x", ecosystems: ["npm", "Alpine"] }, /ecosystems.*Alpine/],
     ["21 ecosystems", { name: "x", ecosystems: Array.from({ length: 21 }, (_, i) => `eco-${i}`) }, /ecosystems/],
     ["component over 200", { name: "x", components: ["c".repeat(201)] }, /components/],
     ["11 runtimes", { name: "x", runtimes: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`rt${i}`, "1.0.0"])) }, /runtimes/],

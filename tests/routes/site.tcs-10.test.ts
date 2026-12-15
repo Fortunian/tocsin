@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Advisory } from "../../src/schema/advisory";
 import { renderLanding } from "../../site/landing";
+import { SOURCES } from "../worker/seeded.tcs-124";
 import { docFor, get, idFor, type SeedRow } from "./seed.tcs-3";
 
 // The site pages through the production entry (src/index.ts -> app).
@@ -246,7 +247,7 @@ describe("status", () => {
     expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
     const body = (await res.json()) as { sources: Record<string, unknown>[]; cursor: unknown };
     expect(Array.isArray(body.sources)).toBe(true);
-    expect(body.sources.map((s) => s.id).sort()).toEqual(["bun-runtime", "deno-runtime", "epss", "kev", "node-eol", "node-runtime", "nvd", "osv", "php-runtime", "python-runtime"]);
+    expect(body.sources.map((s) => s.id).sort()).toEqual(SOURCES);
     for (const s of body.sources) {
       expect(s).toHaveProperty("last_ok_at");
       expect(s).toHaveProperty("last_error");
